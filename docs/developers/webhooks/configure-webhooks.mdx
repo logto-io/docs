@@ -55,13 +55,13 @@ This test ensures that your webhook is properly set up to receive and process pa
 Logto provides convenient tools to monitor the health status of your webhooks and investigate any potential issues in detail:
 
 - **Health status**
-  The webhook list in Logto displays the health status of each webhook, including the success rate and total number of requests made in the past 24 hours. This information gives you an overview of the webhook's performance. Deliveries that are still waiting for a retry are not counted as failures.
+  The webhook list in Logto displays the health status of each webhook, including the success rate and total number of requests made in the past 24 hours. This information gives you an overview of the webhook's performance. Deliveries that are still queued or retrying are excluded from the total count and success rate until they finish.
 - **Independent request logs**
-  In the "Recent requests" section of each webhook, you can access the request logs for the past 48 hours. Each delivery is logged individually, allowing you to view the details of each request and investigate any potential errors or anomalies. A delivery that failed and is waiting for its next attempt shows as **Retrying**, together with the number of attempts made so far. Open the entry to see the time of the next attempt.
+  In the "Recent requests" section of each webhook, you can access the request logs for the past 48 hours. Each delivery is logged individually, allowing you to view the details of each request and investigate any potential errors or anomalies. A manual redelivery that is waiting for its first attempt shows as **Queued**, and a delivery that failed and is waiting for its next attempt shows as **Retrying**, together with the number of attempts made so far. Open the entry to see the time of the next attempt.
 - **Auto-retry**
   When a delivery fails, Logto [retries](#retries) it for up to 24 hours. All attempts of a delivery are recorded in a single log entry, which is updated after each attempt, and carry the same `deliveryId` in the payload, so your endpoint can [skip a delivery it has already processed](/developers/webhooks/webhooks-request#deduplicating-deliveries).
 - **Redelivery**
-  A delivery that has permanently failed can be [sent again](#redeliver-a-failed-delivery) from its log entry.
+  A delivery that has permanently failed can be [sent again](#redeliver-a-failed-delivery) from the webhook's "Recent requests (48h)" list.
 
 By leveraging these monitoring features, you can effectively track the health of your webhooks, examine request logs, and ensure the reliability and performance of your webhook integrations.
 
@@ -69,7 +69,7 @@ By leveraging these monitoring features, you can effectively track the health of
 
 When an event occurs, Logto stores one delivery for each webhook that subscribes to the event, then sends the deliveries in the background. A stored delivery is not lost when Logto restarts, is redeployed, or crashes, and it waits while your endpoint is unavailable.
 
-Each attempt reads the webhook's current endpoint URL, custom headers, and signing key, so changes you make to the webhook apply to deliveries that are still waiting. If you disable or delete a webhook, a waiting delivery that comes due while the webhook is disabled or deleted is discarded without being sent, and is not sent after you re-enable the webhook. A discarded delivery that had already failed at least once keeps its failed log entry, which you can [redeliver](#redeliver-a-failed-delivery) after you re-enable the webhook. A delivery discarded before its first attempt leaves no log entry and cannot be redelivered.
+Each attempt reads the webhook's current endpoint URL, custom headers, and signing key, so changes you make to the webhook apply to deliveries that are still waiting. If you disable or delete a webhook, a waiting delivery that comes due while the webhook is disabled or deleted is discarded without being sent, and is not sent after you re-enable the webhook. A discarded delivery that had already failed at least once keeps its failed log entry, which you can [redeliver](#redeliver-a-failed-delivery) after you re-enable the webhook. A new event discarded before its first attempt leaves no log entry and cannot be redelivered. A queued redelivery that is discarded keeps its log entry as a failed delivery, which you can redeliver again.
 
 ### Retries \{#retries}
 
@@ -112,7 +112,7 @@ The per-webhook `retries` setting in the Management API is deprecated and has no
 
 ### Delivery guarantees \{#delivery-guarantees}
 
-Logto stores a delivery right after the request that triggered the event completes. Once stored, the event is delivered **at least once** while your endpoint recovers within the retry window: up to 24 hours, or until 10,000 deliveries are waiting for the webhook (within the 50,000 waiting deliveries allowed per tenant), whichever comes first. See [Limits](#limits) for what happens after that. An event can still be lost if Logto fails to store its delivery, for example when the database is unavailable or Logto crashes before the delivery is stored.
+Logto stores a delivery right after the request that triggered the event completes. Once stored, an event is delivered **at least once** as long as your endpoint accepts one of the [scheduled attempts](#retries). An endpoint that recovers after the last attempt, at about 21.7 hours, needs a [manual redelivery](#redeliver-a-failed-delivery). When 10,000 deliveries are already waiting for the webhook, or 50,000 for the tenant, a new event is not stored; see [Limits](#limits). An event can still be lost if Logto fails to store its delivery, for example when the database is unavailable or Logto crashes before the delivery is stored.
 
 At-least-once delivery means your endpoint can receive the same delivery more than once, and deliveries can arrive late and out of order. Use the `deliveryId` to [skip duplicates](/developers/webhooks/webhooks-request#deduplicating-deliveries), and see [handling out-of-order deliveries](/developers/webhooks/webhooks-request#handling-out-of-order-deliveries).
 
@@ -125,27 +125,31 @@ To keep one slow endpoint or one busy tenant from delaying others, Logto applies
 | Requests in flight per webhook, on each Logto instance | 5      |
 | Requests in flight per tenant, on each Logto instance  | 20     |
 | Requests in flight on each Logto instance              | 100    |
-| Consecutive failures before a webhook's circuit opens  | 5      |
+| Consecutive retryable failures before a circuit opens  | 5      |
 | Deliveries waiting to be sent per webhook              | 10,000 |
 | Deliveries waiting to be sent per tenant               | 50,000 |
 
 Because Logto sends several requests at a time, your endpoint can receive requests for the same webhook concurrently.
 
-- **Circuit breaker**: Each Logto instance tracks failures on its own. After an instance sees 5 consecutive failed attempts to a webhook, it pauses that webhook: the webhook's waiting deliveries are held, and the instance sends one of them as a probe at each step of the retry schedule. When a probe succeeds, the remaining deliveries resume. When Logto runs on several instances, the others can still send held deliveries once they are due, so your endpoint can receive more than one request per step until every instance has paused the webhook. Held deliveries still count against the 24-hour retry window.
+- **Circuit breaker**: Each Logto instance tracks failures on its own. After an instance sees 5 consecutive [retryable failures](#retries) on a webhook, it pauses that webhook (a permanent failure, such as a `404`, does not count): the webhook's waiting deliveries are held, and the instance sends one of them as a probe at each step of the retry schedule. When a probe succeeds, the remaining deliveries resume. When Logto runs on several instances, the others can still send held deliveries once they are due, so your endpoint can receive more than one request per step until every instance has paused the webhook. Held deliveries still count against the 24-hour retry window.
+
+  While a webhook is paused, the hold also applies to new events and manual redeliveries. After a long outage, probes are up to 4 hours apart, so once your endpoint is fixed, nothing for that webhook, including a redelivery, may be sent until the next probe succeeds, up to 4 hours later. Changing the webhook's endpoint URL does not reset the pause. A new event held this way has no log entry until its first attempt, so it does not appear in recent requests.
 - **Waiting delivery caps**: When a webhook has 10,000 deliveries waiting, or a tenant has 50,000, new events for that webhook or tenant are not queued. Each of them is logged as a failed delivery right away, and you can [redeliver](#redeliver-a-failed-delivery) it once your endpoint has caught up.
 
 ## Redeliver a failed delivery \{#redeliver-a-failed-delivery}
 
 You can send a permanently failed delivery again, for example after you fix an endpoint that was down for longer than the retry window:
 
-- **Console**: In the "Recent requests" section of the webhook, click **Redeliver** on a failed entry. Entries that are still retrying do not have this action.
+- **Console**: In the webhook's "Recent requests (48h)" list, click **Redeliver** on a failed entry. Entries that are still **Queued** or **Retrying** do not have this action, and it is hidden while the webhook is disabled.
 - **Management API**: Call `POST /api/hooks/{id}/recent-logs/{logId}/redeliver`, where `{id}` is the webhook ID and `{logId}` is the ID of the failed log entry. Logto responds with `202` and the `logId` of the new log entry that records the redelivery. See [interact with Management API](/integrate-logto/interact-with-management-api) to learn how to call it.
 
 A redelivery:
 
 - Sends the original request body, including its original `deliveryId` and `createdAt`, so your endpoint can deduplicate it against the earlier attempts.
-- Is signed with the webhook's current signing key and sent to its current endpoint URL.
+- Is signed with the webhook's current signing key and sent to its current endpoint URL with its current custom headers.
 - Is recorded in a new log entry that references the failed entry in `redeliveredFrom`, and is retried on the same schedule as a new delivery.
+
+If the webhook's [circuit breaker](#limits) is open, for example right after you fix an endpoint that was down for longer than the retry window, the redelivery is held until the next probe succeeds and may not be sent for up to 4 hours.
 
 The request body is rebuilt from the log entry, so fields that were masked or omitted in the log (such as secrets) are sent in the same sanitized form.
 
@@ -153,7 +157,7 @@ Logto rejects a redelivery with:
 
 - `404` when the webhook or the log entry does not exist, or the log entry belongs to another webhook.
 - `409` when a delivery or redelivery with the same `deliveryId` is already waiting or in progress.
-- `422` when the webhook is disabled, or the log entry is not a permanently failed delivery (for example, it is still retrying).
+- `422` when the webhook is disabled, the log entry is not a permanently failed delivery (for example, it is still **Queued** or **Retrying**), or the stored request payload of the log entry cannot be redelivered.
 - `429` when the webhook or tenant has reached its [waiting delivery cap](#limits).
 
 Recent requests cover the past 48 hours by default, so a delivery that fails at the end of its 24-hour retry window stays available for redelivery for at least another 24 hours.
