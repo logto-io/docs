@@ -5,7 +5,7 @@ import picocolors from 'picocolors';
 import { sampleInput, sampleTranslations } from './translate.samples.mjs';
 import { asIsTerms, patterns, terms } from './translate.terms.mjs';
 
-const getModel = () => process.env.OPENAI_MODEL_NAME || 'gpt-4.1';
+const getModel = () => process.env.OPENAI_MODEL_NAME || 'gpt-6-luna';
 
 /** @type {typeof console.log} */
 export const log = (...args) => {
