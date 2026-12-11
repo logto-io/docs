@@ -41,7 +41,7 @@ You can upgrade across multiple versions at once. Deploying alterations to the t
 
 - **Read the release notes** of every version between your current version and the target version.
 - **Back up your database (recommended)**, for example with `pg_dump` or a snapshot from your database provider. Alterations can be rolled back, but a backup is the most reliable way back.
-- **Pin the target version.** Use an exact version such as `ghcr.io/logto-io/logto:1.45.0` instead of `latest`. With `latest`, a restart or a new pull can upgrade Logto before the alterations are deployed, and Logto will not start.
+- **Pin the target version.** Use an exact version such as `ghcr.io/logto-io/logto:1.45.0` instead of `latest`. With `latest`, a restart or a new pull can upgrade Logto before the alterations are deployed, and Logto will not start. If you want to pick up patch/hotfix releases automatically, you can pin to a `major.minor` tag such as `ghcr.io/logto-io/logto:1.45` and automate alterations in your deployment workflow (for example, the Compose `migrate` service or a Kubernetes Job below).
 - **Check the Node.js requirement** if you run Logto with Node.js directly. Each release declares it in the `engines` field of its `package.json`. Current releases require Node.js `^26.0.0`.
 - **Check your custom connectors**, if you have any. See [Custom connectors are skipped after upgrading](#custom-connectors-are-skipped-after-upgrading).
 - **Upgrade staging first**, if you have a staging environment with its own database. If your staging environment shares the database with production, deploying alterations from staging also changes the production database. Production instances on the previous version keep working, because alterations are compatible with the previous version.
@@ -112,7 +112,7 @@ In the examples below, `1.45.0` is the target version. Replace it, and the datab
    docker compose run --rm --entrypoint sh logto -c "npm run alteration deploy 1.45.0"
    ```
 
-   Replace `logto` with the name of the Logto service in your Compose file (the demo `docker-compose.yml` names it `app`). Overriding the entrypoint makes the command work even if the service defines its own `entrypoint`, as the demo file does.
+   Replace `logto` with the name of the Logto service in your Compose file (the demo `docker-compose.yml` names it `app`). Overriding the entrypoint makes the command work even if your service defines a custom `entrypoint`.
 
 3. Recreate the Logto container with the new image:
 
@@ -122,17 +122,38 @@ In the examples below, `1.45.0` is the target version. Replace it, and the datab
 
 :::tip
 
-If you run a single Logto instance, you can make the container seed a new database and deploy alterations every time it starts:
+To automate seeding a new database and deploying alterations before Logto starts on every `docker compose up`, run them in a dedicated one-shot `migrate` service that `app` waits on:
 
 ```yaml
+x-logto-common: &logto-common
+  image: ghcr.io/logto-io/logto:1.45.0
+  environment:
+    - DB_URL=postgres://username:password@postgres:5432/logto
+
 services:
-  logto:
-    image: ghcr.io/logto-io/logto:1.45.0
-    entrypoint:
-      ['sh', '-c', 'npm run cli db seed -- --swe && npm run alteration deploy latest && npm start']
+  migrate:
+    <<: *logto-common
+    restart: 'no'
+    depends_on:
+      postgres:
+        condition: service_healthy
+    entrypoint: ['sh', '-c']
+    command:
+      - npm run cli db seed -- --swe && npm run alteration deploy latest
+
+  app:
+    <<: *logto-common
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    ports:
+      - '3001:3001'
+      - '3002:3002'
 ```
 
-Here `latest` means the latest version included in the image, so the alterations always match the image you run. Don't use this approach with multiple instances. See [Kubernetes](#kubernetes) for the reason.
+Here `latest` means the latest version included in the image, so the alterations always match the image you run (use `next` if you track the `edge` image).
+
+If you run a single container without a separate `migrate` service (for example, on a hosting provider or with a single-container auto-updater like Watchtower), you can instead override the container's entrypoint to `['sh', '-c', 'npm run cli db seed -- --swe && npm run alteration deploy latest && npm start']`. Don't use the single-container entrypoint with multiple replicas; see [Kubernetes](#kubernetes) for the reason.
 
 :::
 
