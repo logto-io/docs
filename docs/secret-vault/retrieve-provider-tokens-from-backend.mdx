@@ -1,0 +1,79 @@
+---
+title: Retrieve provider tokens from a backend
+description: Let a background worker retrieve a user's stored social provider access token from Secret Vault using the Logto Management API.
+---
+
+import Availability from '@components/Availability';
+
+<Availability cloud="comingSoon" oss="comingSoon" />
+
+A user links their GitHub account and starts a background job that lists their repositories. By the time the worker runs, the user has signed out of Logto. The worker can still call GitHub on their behalf. It authenticates to the Logto Management API with its own machine-to-machine (M2M) credentials and retrieves the user's GitHub access token from Secret Vault.
+
+Backend retrieval supports social connectors with token storage. For signed-in users, the [Account API supports both social and enterprise SSO connections](/secret-vault/federated-token-set#token-retrieval).
+
+## Set up provider token access \{#set-up-provider-token-access}
+
+1. In <CloudLink to="/connectors/social">Console > Connectors > Social connectors</CloudLink>, open your GitHub App connector and enable **Store tokens for persistent API access**. Configure the [GitHub App permissions](/integrations/github-app#step-2-configure-permissions-in-github) your job needs. The user must then sign in or link their GitHub account through this connector so Secret Vault has a token to retrieve. You can [check the stored token status](/secret-vault/federated-token-set#checking-token-storage-status) in the Console.
+2. In <CloudLink to="/applications">Console > Applications</CloudLink>, open the **Machine-to-machine** app you own in this tenant. Under **Roles**, assign an M2M role with the `all` permission on the Logto Management API. Provider token retrieval currently requires this permission. It also lets the app grant itself access to a connector, so assign it only to a trusted backend. See [M2M role and token setup](/quick-starts/m2m#request-an-access-token).
+3. In the same app, open **Provider token access**. Turn on access for the GitHub connector and confirm. Record the **connector ID** shown under its name. The Management API uses this ID even when several connectors share the same provider.
+
+The grant covers **any user linked through that connector** who has a stored token. Your backend must authorize the requested job for the user. When queuing the job, record the authenticated user's Logto ID, the connector ID, and the provider account ID from trusted server-side records.
+
+To look up the provider account ID, call `GET /api/users/{userId}/identities/{target}` with the connector's [identity provider name](/connectors/connector-data-structure#target-identity-provider-name) as `target` (for example, `github`). Save the returned `identity.userId`. At execution time, use the connector **ID** to retrieve the token and compare the returned `identity_id` with the saved account ID.
+
+## Retrieve the token and call GitHub \{#retrieve-the-token-and-call-github}
+
+The following Bash example uses `curl` 7.84 or later and `jq`. Set `LOGTO_ENDPOINT` to your tenant endpoint and `MANAGEMENT_API_RESOURCE` to its [Management API identifier](/integrate-logto/interact-with-management-api/#what-is-logto-management-api). For Logto Cloud these are `https://<tenant-id>.logto.app` and `https://<tenant-id>.logto.app/api`, respectively. Supply `APP_ID` and `APP_SECRET` from the M2M app and load `LOGTO_USER_ID`, `CONNECTOR_ID`, and `EXPECTED_GITHUB_USER_ID` from the authorized job.
+
+```bash
+set -euo pipefail
+
+# Authenticate the worker to Logto.
+basic_auth=$(printf '%s' "${APP_ID}:${APP_SECRET}" | base64 | tr -d '\n')
+management_token=$(
+  curl --fail --silent --show-error "${LOGTO_ENDPOINT}/oidc/token" \
+    --header @- \
+    --data-urlencode 'grant_type=client_credentials' \
+    --data-urlencode "resource=${MANAGEMENT_API_RESOURCE}" \
+    --data-urlencode 'scope=all' <<< "Authorization: Basic ${basic_auth}" | jq -er '.access_token'
+)
+
+# Retrieve the user's provider token from Secret Vault.
+if ! provider_response=$(
+  curl --fail-with-body --silent --show-error \
+    "${LOGTO_ENDPOINT}/api/users/${LOGTO_USER_ID}/social-connectors/${CONNECTOR_ID}/access-token" \
+    --write-out '%{onerror}%{stderr}HTTP %{response_code} (Retry-After: %header{retry-after})\n' \
+    --header @- <<< "Authorization: Bearer ${management_token}"
+); then
+  jq -r '.code // empty' <<< "${provider_response}" >&2
+  exit 1
+fi
+
+# The user may have linked a different GitHub account since the job was queued.
+provider_user_id=$(jq -er '.identity_id' <<< "${provider_response}")
+if [[ "${provider_user_id}" != "${EXPECTED_GITHUB_USER_ID}" ]]; then
+  echo 'The linked GitHub account has changed. Stop this job.' >&2
+  exit 1
+fi
+
+github_token=$(jq -er '.access_token' <<< "${provider_response}")
+curl --fail --silent --show-error 'https://api.github.com/user/repos' \
+  --header @- <<< "Authorization: Bearer ${github_token}" | jq -r '.[].full_name'
+```
+
+The example prints the first page of repositories available to both the user and the GitHub App. For private repositories, the GitHub App must be installed with access to those repositories. If the stored token has expired, Logto refreshes it when possible and returns the new access token. The refresh token stays in Secret Vault.
+
+If retrieval fails, use the HTTP status and Logto error code to decide what the worker should do.
+
+| HTTP status | What to do                                                                                                                                                                                                                                                                 |
+| ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `401`       | For `secrets.third_party_token_set.access_token_expired`, ask the user to [renew their provider authorization](/secret-vault/federated-token-set#reauthentication-and-token-renewal). For an invalid Management API token, obtain a new one with the worker's credentials. |
+| `403`       | Stop the job. Check the app's scope, the connector grant, and whether the user is suspended.                                                                                                                                                                               |
+| `404`       | Stop the job. Check whether the user, linked identity, and stored token still exist.                                                                                                                                                                                       |
+| `429`       | Wait at least the number of seconds in the `Retry-After` header before retrying.                                                                                                                                                                                           |
+
+## Revoke access \{#revoke-access}
+
+In **Applications > your M2M app > Provider token access**, turn off the connector and confirm. Logto checks the grant on every retrieval. While the grant is off, retrieval fails even with an existing Management API token. GitHub access tokens the worker already retrieved can remain valid until they expire or are revoked at GitHub.
+
+If the worker's secret was exposed, rotate it and remove the compromised secret. An already-issued Management API token with `all` can manage grants until it expires. Review any changes to app credentials, M2M role assignments, and provider token grants made during the exposure, since those changes can persist after the token expires.
