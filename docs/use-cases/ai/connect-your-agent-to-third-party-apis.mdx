@@ -102,7 +102,7 @@ You don't need to add this connector to your sign-in experience. The connector w
 
 When your AI agent needs to access a third-party API (e.g., Google Calendar), it should first check if the user has already authorized access. If not, prompt the user to authorize.
 
-The steps below use the signed-in user's Account API token. If your agent runs a job after the user signs out, see [Retrieve provider tokens from a backend](/secret-vault/retrieve-provider-tokens-from-backend).
+The steps below use a first-party application and the signed-in user's Logto access token with the `identities` scope. If your agent runs a job after the user signs out, see [Retrieve provider tokens from a backend](/secret-vault/retrieve-provider-tokens-from-backend).
 
 :::info Enable Account API
 Enable the Account API at <CloudLink to="/sign-in-experience/account-center">Console > Sign-in & account > Account center</CloudLink>. Learn more about [enabling the Account API](/end-user-flows/account-settings/by-account-api#how-to-enable-account-api).
@@ -110,12 +110,12 @@ Enable the Account API at <CloudLink to="/sign-in-experience/account-center">Con
 
 ### Step 1: Check for existing authorization \{#step-1-check-for-existing-authorization}
 
-First, try to retrieve the stored access token to see if the user has already authorized:
+This example assumes the user has [linked their Google account](/end-user-flows/account-settings/by-account-api#link-a-new-social-connection). Retrieve the stored access token for that account. Logto [refreshes it when possible](/secret-vault/federated-token-set#token-rotation).
 
 ```tsx
 async function getGoogleAccessToken(userAccessToken: string) {
   const response = await fetch(
-    'https://[tenant-id].logto.app/my-account/identities/google/access-token',
+    'https://[tenant-id].logto.app/api/my-account/identities/google/access-token',
     {
       headers: {
         Authorization: `Bearer ${userAccessToken}`,
@@ -123,13 +123,26 @@ async function getGoogleAccessToken(userAccessToken: string) {
     }
   );
 
+  if (response.status === 404) {
+    return;
+  }
+  if (!response.ok) {
+    const error = await response.json().catch(() => undefined);
+    if (
+      response.status === 401 &&
+      error?.code === 'secrets.third_party_token_set.access_token_expired'
+    ) {
+      return;
+    }
+    throw new Error(`Token retrieval failed (HTTP ${response.status})`);
+  }
   return response.json();
 }
 ```
 
 ### Step 2: Request authorization if needed \{#step-2-request-authorization-if-needed}
 
-If no token exists, the token has expired, or you need to extend the access token's scope, use Logto's [Social Verification API](/secret-vault/federated-token-set#reauthentication-and-token-renewal) to initiate the authorization flow:
+If the linked account has no stored token, the provider authorization has expired, or your agent needs additional permissions, [ask the user to authorize access](/secret-vault/federated-token-set#reauthentication-and-token-renewal). Include the Google connector's default scopes when specifying custom scopes.
 
 ```tsx
 async function requestGoogleAuthorization(userAccessToken: string, scopes: string) {
@@ -138,7 +151,7 @@ async function requestGoogleAuthorization(userAccessToken: string, scopes: strin
   sessionStorage.setItem('oauth_state', state);
 
   // Initiate social verification
-  const response = await fetch('https://[tenant-id].logto.app/api/verification/social', {
+  const response = await fetch('https://[tenant-id].logto.app/api/verifications/social', {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${userAccessToken}`,
@@ -148,10 +161,13 @@ async function requestGoogleAuthorization(userAccessToken: string, scopes: strin
       connectorId: '<google_connector_id>',
       state,
       redirectUri: 'https://your-ai-agent.com/callback',
-      scope: scopes,
+      scope: `openid profile email ${scopes}`,
     }),
   });
 
+  if (!response.ok) {
+    throw new Error(`Could not start authorization (HTTP ${response.status})`);
+  }
   const { verificationRecordId, authorizationUri } = await response.json();
 
   // Store verificationRecordId for later use
@@ -177,38 +193,52 @@ async function handleAuthorizationCallback(
   const state = callbackParams.get('state');
 
   // Validate state to prevent CSRF attacks
-  if (state !== storedState) {
-    throw new Error('Invalid state parameter');
+  if (!verificationRecordId || !code || !state || state !== storedState) {
+    throw new Error('Invalid authorization callback');
   }
 
   // Verify the authorization
-  await fetch('https://[tenant-id].logto.app/api/verification/social/verify', {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${userAccessToken}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      verificationRecordId,
-      connectorData: {
-        code,
-        state,
-        redirectUri: 'https://your-ai-agent.com/callback',
+  const verification = await fetch(
+    'https://[tenant-id].logto.app/api/verifications/social/verify',
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${userAccessToken}`,
+        'Content-Type': 'application/json',
       },
-    }),
-  });
+      body: JSON.stringify({
+        verificationRecordId,
+        connectorData: {
+          code,
+          state,
+          redirectUri: 'https://your-ai-agent.com/callback',
+        },
+      }),
+    }
+  );
+
+  if (!verification.ok) {
+    throw new Error(`Verification failed (HTTP ${verification.status})`);
+  }
 
   // Store the tokens in Logto's Secret Vault
-  await fetch('https://[tenant-id].logto.app/my-account/identities/google/access-token', {
-    method: 'PUT',
-    headers: {
-      Authorization: `Bearer ${userAccessToken}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      verificationRecordId,
-    }),
-  });
+  const update = await fetch(
+    'https://[tenant-id].logto.app/api/my-account/identities/google/access-token',
+    {
+      method: 'PUT',
+      headers: {
+        Authorization: `Bearer ${userAccessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        verificationRecordId,
+      }),
+    }
+  );
+
+  if (!update.ok) {
+    throw new Error(`Token update failed (HTTP ${update.status})`);
+  }
 
   // Clean up
   sessionStorage.removeItem('verificationRecordId');
@@ -238,7 +268,7 @@ async function addCalendarEvent(userAccessToken: string, eventDetails: EventDeta
   const response = await fetch('https://www.googleapis.com/calendar/v3/calendars/primary/events', {
     method: 'POST',
     headers: {
-      Authorization: `Bearer ${tokenData.accessToken}`,
+      Authorization: `Bearer ${tokenData.access_token}`,
       'Content-Type': 'application/json',
     },
     body: JSON.stringify(eventDetails),
@@ -247,8 +277,6 @@ async function addCalendarEvent(userAccessToken: string, eventDetails: EventDeta
   return response.json();
 }
 ```
-
-Logto handles token refresh automatically. If the access token is expired but a refresh token exists, Logto will obtain a new access token transparently when you call the retrieval endpoint.
 
 ## Request additional permissions \{#request-additional-permissions}
 
@@ -276,7 +304,7 @@ async function createCalendarEvent(userAccessToken: string, eventDetails: EventD
   const response = await fetch('https://www.googleapis.com/calendar/v3/calendars/primary/events', {
     method: 'POST',
     headers: {
-      Authorization: `Bearer ${tokenData.accessToken}`,
+      Authorization: `Bearer ${tokenData.access_token}`,
       'Content-Type': 'application/json',
     },
     body: JSON.stringify(eventDetails),
@@ -296,7 +324,7 @@ async function createCalendarEvent(userAccessToken: string, eventDetails: EventD
 ```
 
 :::tip
-When requesting additional scopes, the user will see a consent screen showing only the new permissions being requested. Their existing permissions will be preserved.
+A custom `scope` overrides the connector's configured scopes. Include the permissions your agent still needs along with any new permissions.
 :::
 
 ## Manage token status \{#manage-token-status}
@@ -308,7 +336,7 @@ Logto Console provides visibility into token status for each user:
 3. Scroll to the **Connections** section to see all linked social accounts.
 4. Each connection shows the token status:
    - **Active**: The access token is valid and ready to use.
-   - **Expired**: The access token has expired. If a refresh token exists, it will be refreshed automatically on next retrieval.
+   - **Expired**: The access token has expired. If a refresh token exists, Logto will try to refresh the access token on the next retrieval.
    - **Inactive**: No tokens are stored for this connection.
 
 ## Security best practices \{#security-best-practices}
