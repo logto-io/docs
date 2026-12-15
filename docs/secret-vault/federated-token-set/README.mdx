@@ -1,0 +1,225 @@
+---
+slug: /secret-vault/federated-token-set
+title: Third-party token storage & API access
+sidebar_label: Third-party token storage
+---
+
+import Availability from '@components/Availability';
+
+<Availability cloud oss={{ major: 1, minor: 31 }} />
+
+Third-party token set (aka. federated token set) is a secret type stored in Logto's [secret vault](/secret-vault), used to securely manage access and refresh tokens issued by third-party identity providers. When a user authenticates via a social or enterprise SSO connector, Logto stores the issued tokens in the vault. These tokens can later be retrieved to access third-party APIs on the user's behalf, without requiring re-authentication.
+
+## Common use cases \{#common-use-cases}
+
+This capability is essential for modern applications such as AI agents, SaaS platforms, productivity tools, and customer applications that need to interact with third-party services on behalf of users. Here are some practical examples:
+
+**📅 Calendar management apps**: After a user signs in with Google, your productivity app can automatically sync their calendar events, create new meetings, and send invitations without asking them to authenticate again.
+
+**🤖 AI assistants**: An AI agent can access a user's GitHub repositories to analyze code, create pull requests, or manage issues. All with the user's one-time consent during sign-in or account linking.
+
+**📊 Analytics dashboards**: SaaS platforms can pull data from users' connected social media accounts (Facebook, LinkedIn) to generate insights and reports without interrupting their workflow with repeated login prompts.
+
+## Enable third-party token storage \{#enable-third-party-token-storage}
+
+### Social connectors \{#social-connectors}
+
+This feature is available for [social connectors](/connectors/social-connectors) that support token storage. Third-party tokens can be stored during [social sign-in](/end-user-flows/sign-up-and-sign-in/social-sign-in), [social account linking](/end-user-flows/account-settings/by-account-api#link-a-new-social-connection), and [when renewing tokens for third-party API access](/secret-vault/federated-token-set#reauthentication-and-token-renewal). Currently supported connectors include [GitHub](/integrations/github), [GitHub App](/integrations/github-app), [Google](/integrations/google), [Facebook](/integrations/facebook), [Standard OAuth 2.0](/integrations/oauth2), and [Standard OIDC](/integrations/oidc). Support for additional connectors will be rolled out gradually.
+
+1. Navigate to <CloudLink to="/connectors/social">Console > Connectors > Social Connectors</CloudLink>.
+2. Select the social connector you want to enable third-party token storage for.
+3. Follow the setup tutorials to configure the connector, including adding the necessary scopes to access specific third-party APIs.
+4. In the "Setting" page, enable the **Store tokens for persistent API access** option.
+
+### Enterprise SSO connectors \{#enterprise-sso-connectors}
+
+Token storage is available for all OIDC [enterprise connectors](/connectors/enterprise-connectors). Access and refresh tokens can be stored during [enterprise Single Sign-On](/end-user-flows/enterprise-sso). Currently supported connectors include: [Google Workspace](/integrations/google-workspace), [Microsoft Entra ID (OIDC)](/integrations/entra-id-oidc), [Okta](/integrations/okta), and [OIDC (Enterprise)](/integrations/oidc-sso).
+
+1. Navigate to <CloudLink to="/enterprise-sso">Console > Enterprise SSO</CloudLink>.
+2. Select the enterprise SSO connector you want to enable third-party token storage for.
+3. Follow the setup tutorials to configure the connector, including adding the necessary scopes to access specific third-party APIs.
+4. In the "SSO Experience" tab, enable the **Store tokens for persistent API access** option.
+
+Make sure to save your changes.
+
+## Token storage \{#token-storage}
+
+Once third-party token storage is enabled, Logto automatically stores the access and refresh tokens issued by the federated identity provider whenever a user authenticates through a social or enterprise SSO connector. This includes:
+
+- [Social sign-in and sign-up](/end-user-flows/sign-up-and-sign-in/social-sign-in)
+- [Enterprise SSO sign-in and sign-up](/end-user-flows/enterprise-sso)
+- [Social account linking through the Account API](/end-user-flows/account-settings/by-account-api#link-a-new-social-connection)
+
+Logto associates each stored token set with the user's linked social or enterprise SSO identity.
+
+### Checking token storage status \{#checking-token-storage-status}
+
+You can check a user's third-party token storage status in the Logto Console:
+
+1. Navigate to <CloudLink to="/users">Console > Users</CloudLink>.
+2. Click on the user you want to inspect. This will take you to the user’s detail page.
+3. Scroll to the **Connections** section. This area lists all the social and enterprise SSO connections associated with the user.
+4. Each connection entry shows a token status label indicating whether tokens are stored for that connection.
+5. Click the connection entry to view more details, including the stored access token metadata and refresh token availability (if available).
+
+You can also check user third-party identities and token storage status via the Management API:
+
+- `GET /api/users/{userId}/identities/{target}?includeTokenSecret=true`: Retrieve a user's social identity and token storage status associated with the identity by a given connector target (e.g., `github`, `google`, etc.).
+- `GET /api/users/{userId}/sso-identities/{ssoConnectorId}?includeTokenSecret=true`: Retrieve a user's enterprise SSO identity and token storage status associated with the identity by a given SSO connector ID.
+
+### Token storage status \{#token-storage-status}
+
+- **Active**: The access token is stored and active.
+- **Expired**: The access token is stored but has expired. If a refresh token is available, it can be used to obtain a new access token.
+- **Inactive**: No access token is stored for this connection. This can happen if the user has not authenticated through this connection or if the token storage has been deleted.
+- **Not applicable**: The connector does not support token storage.
+
+### Token metadata \{#token-metadata}
+
+Secret Vault encrypts tokens before storing them. Inspecting a user's connection in the Console or through the identity endpoints returns token metadata. To obtain the access token itself, use the [retrieval flow](#token-retrieval) for the signed-in user or an authorized backend. The refresh token stays in Secret Vault.
+
+- `createdAt`: The timestamp when the connection was first established and the token set was initially stored in the secret vault.
+- `updatedAt`: The last time the token set was updated.
+- `hasRefreshToken`: Indicates whether a refresh token is available.
+  If the connector supports offline access and the authorization request is properly configured, Logto stores the refresh token when it is issued by the identity provider alongside the access token.
+  See [Token rotation](#token-rotation) for how Logto uses the refresh token during retrieval.
+- `expiresAt`: The estimated expiration time of the access token in **seconds**.
+  This is calculated based on the `expires_in` value returned by the identity provider’s token endpoint. (This field is only available if the provider includes `expires_in` in the token response.)
+- `scope`: The scope of the access token, indicating the permissions granted by the identity provider.
+  This is useful for understanding what actions can be performed with the stored access token. (This field is only available if the provider includes `scope` in the token response.)
+- `tokenType`: The type of the access token, typically "Bearer".
+  (This field is only available if the provider includes `token_type` in the token response.)
+
+## Token retrieval \{#token-retrieval}
+
+Use the [Account API](#account-api-for-signed-in-users) when a user is signed in to your app. For a job that may run after the user signs out, use the [Management API](#management-api-for-background-jobs). Both APIs return the provider's access token in `access_token`. The refresh token stays in Secret Vault.
+
+### Account API for signed-in users \{#account-api-for-signed-in-users}
+
+[Enable the Account API](/end-user-flows/account-settings/by-account-api#how-to-enable-account-api) in <CloudLink to="/sign-in-experience/account-center">Console > Sign-in & Account > Account center</CloudLink>. In your first-party application, request the `identities` scope and [send the signed-in user's Logto access token](/end-user-flows/account-settings/by-account-api#access-account-api-using-access-token) as a bearer token.
+
+| Connection     | Endpoint                                                        | How to identify the connection                                                                                                                  |
+| -------------- | --------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| Social         | `GET /api/my-account/identities/{target}/access-token`          | Use the connector's [identity provider name](/connectors/connector-data-structure#target-identity-provider-name), such as `github` or `google`. |
+| Enterprise SSO | `GET /api/my-account/sso-identities/{connectorId}/access-token` | Use the enterprise SSO connector ID.                                                                                                            |
+
+If the request returns `403`, check that the application is first-party and the user's token includes `identities`. For `404`, check that the user has linked the account and that [a token is stored](#checking-token-storage-status) for that connection.
+
+### Management API for background jobs \{#management-api-for-background-jobs}
+
+<Availability cloud="comingSoon" oss="comingSoon" />
+
+A trusted machine-to-machine (M2M) application can retrieve a user's access token for a **social connector** without a user session. Grant the application access to that connector and request a Management API token with the `all` scope.
+
+Send the Management API token as a bearer token to `GET /api/users/{userId}/social-connectors/{connectorId}/access-token`. Use the user's Logto ID and the specific connector ID. A grant covers all users with tokens stored through that connector, so your backend must authorize each job for the user.
+
+See [Retrieve provider tokens from a backend](/secret-vault/retrieve-provider-tokens-from-backend) for setup instructions and a GitHub example.
+
+## Token rotation \{#token-rotation}
+
+Logto checks the stored access token when either API receives a retrieval request. If the token has expired and a refresh token is available, Logto asks the provider for a new access token. On success, Logto updates Secret Vault and returns the new access token in the same response. The user doesn't need to take any action.
+
+- If Logto returns `429` because token refresh is busy, wait at least the number of seconds in `Retry-After` before retrying.
+- If Logto returns `401` with `secrets.third_party_token_set.access_token_expired`, ask the user to [reauthorize the provider](#reauthentication-and-token-renewal). If the expired token had no refresh token, Logto removes the stored token set and keeps the linked identity.
+- If `401` indicates an invalid Logto access token, obtain a new token for the API you're calling.
+
+## Reauthentication and token renewal \{#reauthentication-and-token-renewal}
+
+Ask the user to renew access if their provider authorization has expired or your application needs additional permissions. This requires user interaction even when your backend uses the Management API to retrieve tokens.
+
+For a background job, pause the job and prompt the user to reconnect in your app. If they've signed out of Logto, ask them to sign in first. Once the app updates Secret Vault, retry retrieval through the Management API and [check that the linked account still matches the job](/secret-vault/retrieve-provider-tokens-from-backend#identify-the-user-and-linked-account) before resuming.
+
+For an **enterprise SSO connection**, the user needs to sign in to Logto again through the enterprise SSO connector.
+
+### Renew authorization for a linked social account \{#renew-authorization-for-a-linked-social-account}
+
+For a **social connection**, your app can use the [Social Verification API](https://openapi.logto.io/operation/operation-createverificationbysocial) and the [Account API](#account-api-for-signed-in-users) while the user is signed in. If the account isn't linked yet, [link the social account](/end-user-flows/account-settings/by-account-api#link-a-new-social-connection) first.
+
+```mermaid
+sequenceDiagram
+    participant App as Your app
+    participant Logto
+    participant Provider as Social provider
+
+    App->>Logto: POST /api/verifications/social
+    Logto-->>App: Verification record ID and authorization URL
+    App->>Provider: Redirect the user to authorize access
+    Provider-->>App: Redirect back with code and state
+    App->>Logto: POST /api/verifications/social/verify
+    Logto->>Provider: Exchange the authorization code for tokens
+    Provider-->>Logto: Provider tokens
+    Logto-->>App: Verified record ID
+    App->>Logto: PUT /api/my-account/identities/{target}/access-token
+    Logto-->>App: Updated access token
+```
+
+Set `LOGTO_ENDPOINT` to your tenant endpoint, `USER_ACCESS_TOKEN` to the signed-in user's Logto access token, and `TARGET` to the social connector's identity provider name.
+
+1. Create a social verification record. Generate a random `state` value and save it for the callback. Use the connector ID for the linked account and a redirect URI registered with the provider.
+
+   ```sh
+   curl -X POST "$LOGTO_ENDPOINT/api/verifications/social" \
+     -H "Authorization: Bearer $USER_ACCESS_TOKEN" \
+     -H "Content-Type: application/json" \
+     -d '{
+       "state": "<state>",
+       "connectorId": "<connector_id>",
+       "redirectUri": "<redirect_uri>"
+     }'
+   ```
+
+   To request different permissions, include `scope` in the request body. It overrides the connector's configured scopes, so include all the scopes your app needs.
+
+   Save `verificationRecordId` from the response and redirect the user to `authorizationUri`.
+
+   ```json
+   {
+     "verificationRecordId": "<verification_record_id>",
+     "authorizationUri": "<authorization_url>",
+     "expiresAt": "<expiration_time>"
+   }
+   ```
+
+2. After the user authorizes access, check that the returned `state` matches the value you saved. If it's missing or doesn't match, stop. Otherwise, send the callback data and the verification record ID to Logto.
+
+   ```sh
+   curl -X POST "$LOGTO_ENDPOINT/api/verifications/social/verify" \
+     -H "Authorization: Bearer $USER_ACCESS_TOKEN" \
+     -H "Content-Type: application/json" \
+     -d '{
+       "verificationRecordId": "<verification_record_id>",
+       "connectorData": {
+         "code": "<authorization_code>",
+         "state": "<state>",
+         "redirectUri": "<redirect_uri>"
+       }
+     }'
+   ```
+
+3. After verification succeeds, use the returned `verificationRecordId` to update the stored token set for the linked account.
+
+   ```sh
+   curl -X PUT "$LOGTO_ENDPOINT/api/my-account/identities/$TARGET/access-token" \
+     -H "Authorization: Bearer $USER_ACCESS_TOKEN" \
+     -H "Content-Type: application/json" \
+     -d '{
+       "verificationRecordId": "<verification_record_id>"
+     }'
+   ```
+
+   Logto checks that the provider account matches the user's linked identity, updates Secret Vault, and returns the new access token.
+
+## Token storage deletion \{#token-storage-deletion}
+
+Logto automatically deletes the stored token set when you remove the linked identity, delete the user, or delete the social or enterprise SSO connector.
+
+### Revoking tokens \{#revoking-tokens}
+
+To stop one M2M app from retrieving tokens through a connector, [revoke its connector grant](/secret-vault/retrieve-provider-tokens-from-backend#revoke-access). Other apps can still retrieve tokens through that connector if they have access.
+
+To remove a user's stored token set for **all applications**, use either of these options.
+
+- In the Console, open the user's connection details and click **Delete tokens** under **Access token**.
+- With the Management API, call `DELETE /api/secrets/{id}`. Use the `tokenSecret.id` from the [identity details](#checking-token-storage-status).
+
+Deleting a token set leaves the account linked. The user must authorize access again before Logto can store new tokens. Tokens that apps already retrieved may remain valid until they expire or the provider revokes them.
