@@ -6,6 +6,7 @@ import test from 'node:test';
 
 import { ESLint } from 'eslint';
 import { execa } from 'execa';
+import { load } from 'js-yaml';
 
 import {
   normalizeTranslatedMdx,
@@ -21,6 +22,23 @@ const broken = `<CloudLink to="/user">
 `;
 const lint = new ESLint();
 const autofix = new ESLint({ fix: true });
+
+test('quotes translated front matter starting with inline code without touching the body', async () => {
+  const description = '`acr_values` と `max_age` を使って "MFA" を要求します。';
+  const body = '\n\n```yaml\ndescription: `example`\n```\n';
+  const input = `---\nsidebar_position: 3.5\ndescription: ${description}\n---${body}`;
+
+  for (const normalize of [normalizeTranslatedMdx, normalizeTranslatedMdxAfterAutofix]) {
+    const output = normalize(input);
+    assert.deepEqual(load(output.split('---')[1]), { sidebar_position: 3.5, description });
+    assert.ok(output.endsWith(body));
+    assert.equal(normalize(output), output);
+  }
+
+  const prepared = await prepareTranslatedMdx(input, filePath);
+  assert.equal(load(prepared.split('---')[1]).description, description);
+  assert.equal(await prepareTranslatedMdx(prepared, filePath), prepared);
+});
 
 test('only syncs heading IDs when the translated heading structure matches', async (t) => {
   const cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'heading-ids-'));

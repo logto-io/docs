@@ -154,9 +154,18 @@ const normalizeMisplacedInlineCodeLinks = (content) =>
     '`$<identifier>` [$<label>]($<destination>)'
   );
 
+// YAML reserves leading backticks, but a translation may move inline code to the start.
+const normalizeFrontMatter = (content) =>
+  content.replace(/^---[ \t]*\r?\n[\s\S]*?\n---[ \t]*(?=\r?\n|$)/, (header) =>
+    header.replaceAll(
+      /^(description|title|sidebar_label):[ \t]+(`.*)$/gm,
+      (_, key, value) => `${key}: ${JSON.stringify(value)}`
+    )
+  );
+
 const normalizeStructure = (content) =>
   normalizeMisplacedInlineCodeLinks(
-    normalizeDetailsClosingTags(normalizeMultilineCustomComponents(content))
+    normalizeDetailsClosingTags(normalizeMultilineCustomComponents(normalizeFrontMatter(content)))
   );
 
 export const normalizeTranslatedMdxAfterAutofix = (content) =>
