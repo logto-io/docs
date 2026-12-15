@@ -82,7 +82,7 @@ async function processFile(filePath) {
   const content = await fs.readFile(filePath, 'utf8');
 
   const lines = content.split('\n');
-  const generatedIds = [];
+  const sourceHeadings = [];
   const usedIds = new Set();
   let modified = false;
 
@@ -95,7 +95,7 @@ async function processFile(filePath) {
     const [_full, hashes, text, existingIdMark, existingId] = match;
 
     if (existingIdMark && existingId) {
-      generatedIds.push(existingId);
+      sourceHeadings.push({ hashes, id: existingId });
       usedIds.add(existingId);
       continue;
     }
@@ -104,7 +104,7 @@ async function processFile(filePath) {
     const newId = ensureUniqueId(baseId, usedIds);
     const idStr = ext === '.mdx' ? `\\{#${newId}}` : `{#${newId}}`;
     lines[i] = `${hashes} ${text.replace(' \\', '')} ${idStr}`;
-    generatedIds.push(newId);
+    sourceHeadings.push({ hashes, id: newId });
     modified = true;
   }
 
@@ -114,36 +114,43 @@ async function processFile(filePath) {
   }
 
   // Process corresponding i18n translations
-  if (generatedIds.length > 0) {
+  if (sourceHeadings.length > 0) {
     const translations = await findTranslationFiles(filePath);
-    await Promise.all(translations.map((transPath) => updateTranslations(transPath, generatedIds)));
+    await Promise.all(
+      translations.map((transPath) => updateTranslations(transPath, sourceHeadings))
+    );
   }
 }
 
-async function updateTranslations(translationDocPath, sourceDocHeadingIds) {
+async function updateTranslations(translationDocPath, sourceHeadings) {
   try {
     const ext = path.extname(translationDocPath);
     const content = await fs.readFile(translationDocPath, 'utf8');
     const lines = content.split('\n');
-    let idIndex = 0;
+    // A failed translation can leave an older document with missing or extra sections.
+    // Check the entire outline before assigning IDs by position.
+    const headings = lines
+      .map((line, index) => ({ index, match: line.match(headingRegex) }))
+      .filter(({ match }) => match && match[1].length >= 2);
+    if (
+      headings.length !== sourceHeadings.length ||
+      headings.some(({ match }, index) => match[1] !== sourceHeadings[index].hashes)
+    ) {
+      console.warn(`Skipping ${translationDocPath}: heading structure differs from source`);
+      return;
+    }
+
     let modified = false;
 
-    for (let i = 0; i < lines.length; i++) {
-      const match = lines[i].match(headingRegex);
-      if (!match || match[1].length < 2 || idIndex >= sourceDocHeadingIds.length) {
-        continue;
-      }
-
+    for (const [idIndex, { index, match }] of headings.entries()) {
       const [_full, hashes, text, existingIdMark, existingId] = match;
-      const headingId = sourceDocHeadingIds[idIndex];
+      const headingId = sourceHeadings[idIndex].id;
 
       if (!existingIdMark || existingId !== headingId) {
         const idStr = ext === '.mdx' ? `\\{#${headingId}}` : `{#${headingId}}`;
-        lines[i] = `${hashes} ${text.replace(' \\', '')} ${idStr}`;
+        lines[index] = `${hashes} ${text.replace(' \\', '')} ${idStr}`;
         modified = true;
       }
-
-      idIndex++;
     }
 
     if (modified) {

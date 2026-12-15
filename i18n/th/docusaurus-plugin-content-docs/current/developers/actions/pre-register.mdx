@@ -1,0 +1,180 @@
+---
+id: pre-register
+title: ลงทะเบียนล่วงหน้า
+sidebar_label: ลงทะเบียนล่วงหน้า
+sidebar_position: 5
+---
+
+# ลงทะเบียนล่วงหน้า (Pre-register)
+
+Action ลงทะเบียนล่วงหน้า (Pre-register Action) จะตัดสินใจว่าผู้ใช้ใหม่สามารถลงทะเบียนได้หรือไม่ โดยจะทำงานก่อนที่ Logto จะสร้างผู้ใช้ ดังนั้นหากการลงทะเบียนถูกปฏิเสธ จะไม่มีผู้ใช้ถูกสร้างขึ้น ตัวอย่างการใช้งานที่พบบ่อยคือการตรวจสอบที่อยู่อีเมลกับบริการตรวจสอบภายนอก เช่น ZeroBounce ก่อนที่บัญชีจะถูกสร้าง
+
+:::note
+ใน Logto OSS ที่โฮสต์เอง (self-hosted) ฟีเจอร์ Pre-register Action ต้องใช้เวอร์ชัน v1.47.0 ขึ้นไป
+:::
+
+## เมื่อใดที่มันทำงาน \{#when-it-runs}
+
+Action นี้จะทำงานระหว่างการโต้ตอบ `Register` ใน Experience API หลังจากที่ Logto ตรวจสอบผ่านแล้ว ได้แก่ การตั้งค่าการลงทะเบียน, [allowlist และ blocklist อีเมล](/security/blocklist), CAPTCHA, และฟิลด์โปรไฟล์ที่จำเป็น หากผู้ใช้ยังต้องกรอกฟิลด์ที่จำเป็น Action จะทำงานหลังจากกรอกครบเท่านั้น ดังนั้น event จะมีโปรไฟล์สุดท้ายเสมอ
+
+ครอบคลุมทุกวิธีที่ผู้ใช้สามารถลงทะเบียนผ่านประสบการณ์การลงชื่อเข้าใช้ ได้แก่
+
+- รหัสยืนยันทางอีเมลหรือโทรศัพท์
+- ชื่อผู้ใช้และรหัสผ่าน
+- ลงชื่อเข้าใช้ครั้งแรกด้วยตัวเชื่อมต่อโซเชียล
+- ลงชื่อเข้าใช้ครั้งแรกด้วย Enterprise SSO
+- [Magic link (โทเค็นใช้ครั้งเดียว)](/end-user-flows/one-time-token)
+
+จะไม่ทำงานเมื่อ:
+
+- ผู้ใช้ที่มีอยู่ลงชื่อเข้าใช้
+- [Post first-factor verification](/developers/actions/post-first-factor-verification) Action ส่งคืน `createUser` ระหว่างการลงชื่อเข้าใช้ด้วยรหัสผ่าน
+- ผู้ดูแลระบบสร้างผู้ใช้ใน Console หรือผ่าน Management API
+- ผู้ใช้ลงทะเบียนผ่าน Interaction API ( `/api/interaction` ) ที่เลิกใช้แล้ว
+
+## ข้อมูล event (Event payload) \{#event-payload}
+
+`event` มีโครงสร้างดังนี้:
+
+```ts
+type PreRegisterEvent = {
+  key: 'action.preRegister';
+  interactionEvent: 'Register';
+  verificationTypes: string[];
+  user: PreRegisterUser;
+  applicationId?: string;
+  request: {
+    ip?: string;
+    userAgent?: string;
+  };
+};
+
+type PreRegisterUser = {
+  username?: string | null;
+  primaryEmail?: string | null;
+  primaryPhone?: string | null;
+  name?: string | null;
+  avatar?: string | null;
+  profile?: Record<string, unknown>;
+  customData?: Record<string, unknown>;
+  // แสดงเมื่อผู้ใช้ลงทะเบียนด้วยตัวเชื่อมต่อโซเชียล
+  socialIdentity?: {
+    target: string;
+    userInfo: {
+      id: string;
+      email?: string;
+      phone?: string;
+      name?: string;
+      avatar?: string;
+    };
+  };
+  // แสดงเมื่อผู้ใช้ลงทะเบียนด้วย Enterprise SSO
+  enterpriseSsoIdentity?: {
+    ssoConnectorId: string;
+    issuer: string;
+    identityId: string;
+  };
+};
+```
+
+| ฟิลด์               | คำอธิบาย                                                                                                                                                             |
+| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `verificationTypes` | การยืนยันที่ผู้ใช้ทำสำเร็จในการโต้ตอบนี้ เช่น `EmailVerificationCode`, `PhoneVerificationCode`, `NewPasswordIdentity`, `Social`, `EnterpriseSso` หรือ `OneTimeToken` |
+| `user`              | โปรไฟล์ที่ Logto กำลังจะสร้าง ยังไม่มี `id` เพราะผู้ใช้ยังไม่ถูกสร้าง                                                                                                |
+| `applicationId`     | แอปพลิเคชันที่ผู้ใช้กำลังลงทะเบียน (ถ้าทราบ)                                                                                                                         |
+| `request`           | ที่อยู่ IP และ user agent ของคำขอลงทะเบียน                                                                                                                           |
+
+event จะไม่มีรหัสผ่านของผู้ใช้หรือ hash ของรหัสผ่านเด็ดขาด ข้อมูลตัวตนโซเชียลและ Enterprise SSO จะไม่รวมข้อมูลดิบที่ได้จากผู้ให้บริการข้อมูลระบุตัวตน (IdP)
+
+:::note
+event นี้มีข้อมูลส่วนบุคคลของบุคคลที่ยังไม่ใช่ผู้ใช้ของคุณ เช่น อีเมลและ IP address หากสคริปต์ของคุณส่งข้อมูลนี้ไปยังบริการภายนอก โปรดตรวจสอบว่านโยบายความเป็นส่วนตัวของคุณครอบคลุมการประมวลผลนี้แล้ว
+:::
+
+## ผลลัพธ์ (Result) \{#result}
+
+ส่งคืนผลลัพธ์อย่างใดอย่างหนึ่งต่อไปนี้:
+
+```ts
+type PreRegisterResult =
+  | { action: 'allow' }
+  | {
+      action: 'deny';
+      // ข้อความธรรมดาที่แสดงต่อผู้ใช้ สูงสุด 256 ตัวอักษร ข้อความที่ยาวกว่านี้จะทำให้ผลลัพธ์ไม่ถูกต้อง
+      message?: string;
+    };
+```
+
+| ผลลัพธ์ของสคริปต์                                     | สิ่งที่ Logto ทำ                                                                |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------- |
+| `undefined`, `null`, `{}`, หรือ `{ action: 'allow' }` | สร้างผู้ใช้และดำเนินการลงทะเบียนต่อไป                                           |
+| `{ action: 'deny', message? }`                        | ยกเลิกการลงทะเบียนด้วย `action.registration_denied` โดยไม่สร้างผู้ใช้           |
+| ค่าอื่นใด                                             | ยกเลิกการลงทะเบียนด้วย `action.general` แม้จะอยู่ภายใต้นโยบาย error แบบ `allow` |
+
+### สิ่งที่ผู้ใช้เห็นเมื่อคุณปฏิเสธ \{#what-the-user-sees-when-you-deny}
+
+ประสบการณ์การลงชื่อเข้าใช้ของ Logto จะแสดง `message` ในกล่องโต้ตอบ หากไม่มี `message` จะแสดงข้อความเริ่มต้นที่แปลแล้วว่า "Your registration was declined." (การลงทะเบียนของคุณถูกปฏิเสธ) เขียนข้อความนี้สำหรับผู้ใช้ปลายทาง และอย่าใส่รายละเอียดภายใน เช่น ข้อความตอบกลับจากผู้ให้บริการตรวจสอบ
+
+หากคุณสร้าง UI ลงชื่อเข้าใช้เองบน Experience API คำขอ `POST /api/experience/identification` ที่จะสร้างผู้ใช้จะล้มเหลวด้วย HTTP `422`:
+
+```json
+{
+  "code": "action.registration_denied",
+  "message": "Your registration was declined.",
+  "data": {
+    "message": "Please sign up with a valid email address."
+  }
+}
+```
+
+`message` คือข้อความเริ่มต้นที่แปลแล้ว และ `data.message` คือข้อความที่สคริปต์ส่งคืน (ถ้ามี)
+
+## ตัวอย่างการตรวจสอบอีเมล \{#email-validation-example}
+
+ตัวอย่างนี้จะตรวจสอบที่อยู่อีเมลกับ [ZeroBounce validation API](https://www.zerobounce.net/docs/email-validation-api-quickstart/) และปฏิเสธอีเมลที่ถูกระบุว่าไม่สามารถส่งถึงหรือมีความเสี่ยง เก็บ API key ไว้ใน environment variables ของ Action เป็น `ZEROBOUNCE_API_KEY`
+
+```js
+const runAction = async ({ event, environmentVariables = {} }) => {
+  const email = event.user.primaryEmail;
+
+  // อนุญาตให้ผู้ใช้ที่ได้รับเชิญและการลงทะเบียนที่ไม่มีอีเมลผ่านได้
+  if (!email || event.verificationTypes.includes('OneTimeToken')) {
+    return;
+  }
+
+  const query = new URLSearchParams({
+    api_key: environmentVariables.ZEROBOUNCE_API_KEY,
+    email,
+    ip_address: event.request.ip ?? '',
+  });
+  const response = await fetch(`https://api.zerobounce.net/v2/validate?${query}`);
+
+  if (!response.ok) {
+    throw new Error(`ZeroBounce returned ${response.status}`);
+  }
+
+  const result = await response.json();
+
+  if (result.error) {
+    throw new Error('ZeroBounce validation failed');
+  }
+
+  if (['invalid', 'spamtrap', 'abuse', 'do_not_mail'].includes(result.status)) {
+    return { action: 'deny', message: 'Please sign up with a valid email address.' };
+  }
+};
+```
+
+สถานะอย่างเช่น `catch-all` และ `unknown` จะอนุญาตที่นี่ เพราะ ZeroBounce ไม่สามารถยืนยันได้ทั้งสองทาง โปรดทราบว่า `do_not_mail` ยังรวมถึงอีเมลแบบบทบาทที่ส่งถึงได้ เช่น `sales@`, `info@`, และ `contact@` (`sub_status: 'role_based'`) หากต้องการอนุญาตให้ทีมลงทะเบียนด้วยอีเมลกลุ่ม ให้ตรวจสอบ `result.sub_status` เพิ่มเติม ปรับแต่งรายการนี้ตามความเหมาะสมของคุณ
+
+## พฤติกรรมเมื่อเกิดข้อผิดพลาด \{#failure-behavior}
+
+การตั้งค่า **On script error** จะกำหนดว่าจะเกิดอะไรขึ้นเมื่อสคริปต์เกิดข้อผิดพลาด คำขอล้มเหลว หรือหมดเวลา:
+
+- `block` (ค่าเริ่มต้น): การลงทะเบียนล้มเหลวด้วย `action.general` และไม่สร้างผู้ใช้
+- `allow`: การลงทะเบียนดำเนินต่อเหมือน Action อนุญาต
+
+บริการตรวจสอบภายนอกจะเพิ่มเวลาในการตอบสนองให้กับทุกการลงทะเบียน และหากบริการล่มหรือช้า จะถือเป็นข้อผิดพลาดของสคริปต์ เลือก `allow` หากคุณต้องการให้การลงทะเบียนผ่านในกรณีที่บริการไม่พร้อมใช้งาน และเลือก `block` หากไม่ต้องการให้สร้างบัญชีโดยไม่ได้รับการตรวจสอบ
+
+## ตรวจสอบการทำงาน \{#monitor-executions}
+
+ทุกครั้งที่ทำงานจะสร้าง event `Action.PreRegister` ใน [audit log](/developers/audit-logs) เพื่อแสดงว่าการสมัครใดถูกประเมิน จะเก็บ interaction event, verification types, application ID, `username`, `primaryEmail`, และ `primaryPhone` ของผู้ใช้ และการตัดสินใจ ไม่คัดลอกข้อมูลโปรไฟล์อื่น, ฟิลด์ `request` ของ event หรือข้อความปฏิเสธที่สคริปต์ส่งคืน เช่นเดียวกับ audit log ทุกอัน จะบันทึก IP address และ user agent ของคำขอ
