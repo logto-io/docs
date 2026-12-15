@@ -8,29 +8,46 @@ sidebar_custom_props:
 
 # Add authentication to your Supabase application
 
-With Supabase [Third-Party Auth (Custom OIDC)](https://supabase.com/docs/guides/auth/third-party/custom-oidc), users sign in with Logto and your app sends their Logto access tokens directly to Supabase. Supabase verifies each token and applies Row Level Security (RLS) policies. You don't need a backend to sign a second token or a matching row in `auth.users`.
+With Supabase [Third-Party Auth (Custom OIDC)](https://supabase.com/docs/guides/auth/third-party/custom-oidc), users sign in with Logto and your app sends their Logto JWT access tokens directly to Supabase. Supabase verifies each token against Logto's OIDC discovery and JWKS endpoints, then enforces Postgres Row Level Security (RLS) policies. You don't need a custom backend to mint a second JWT or matching rows in `auth.users`.
 
-This guide shows how to let users create and read their own posts. If you already have an integration, choose the path that matches your data:
+```mermaid
+sequenceDiagram
+  participant App as Your app (Browser / Mobile)
+  participant Logto as Logto (OIDC IdP)
+  participant SB as Supabase (Data API / RLS)
 
-- If your policies call `auth.user_id()`, [replace the helper](#migrate-existing-policies) without changing your tokens.
-- If your tables reference `auth.users` and your policies use `auth.uid()`, [keep Supabase Auth and add Logto as a sign-in provider](#keep-supabase-auth).
+  App->>Logto: Sign in & request API resource token
+  Logto-->>App: JWT access token (sub, iss, role="authenticated")
+  App->>SB: Query via supabase-js (apikey + Bearer JWT)
+  SB->>Logto: Verify signature via OIDC discovery & JWKS (cached)
+  SB-->>App: Enforce RLS (auth.jwt()->>'sub') & return rows
+```
 
-## Configure Third-Party Auth \{#configure-third-party-auth}
+This guide walks through a complete example where users create and read their own posts. If you have an existing setup or environment constraint, jump to the matching section:
 
-You'll need a Supabase Cloud project and a Logto tenant with API resources and Custom JWT (Logto OSS, a Cloud development tenant, or a Pro or higher production tenant). For a Free production tenant or local Supabase CLI development, [use an imported signing key](#use-an-imported-signing-key).
+- Existing policies calling `auth.user_id()` -> [Migrate existing `auth.user_id()` policies](#migrate-existing-policies)
+- Logto Cloud Free production tenant or local Supabase CLI -> [Use an imported ES256 signing key](#use-an-imported-signing-key)
+- Existing tables referencing `auth.users` UUIDs and `auth.uid()` -> [Alternative: Keep Supabase Auth (Custom OIDC provider)](#keep-supabase-auth)
 
-1. In the Supabase Dashboard, go to **Authentication > Sign In / Providers > Third-Party Auth > Add provider > Custom OIDC**.
-2. Enter `https://<your-logto-domain>/oidc` as the issuer and save. Use the same domain your app uses to sign in. The URL must match the token's `iss` claim exactly.
+## Prerequisites \{#prerequisites}
 
-Supabase Cloud accepts Logto's default ES384 signature (EC P-384), the `at+jwt` token type, and a custom audience. You don't need to switch to RS256.
+- A Supabase Cloud project. Note that Supabase counts Third-Party Auth usage separately from Supabase Auth; see [Supabase pricing](https://supabase.com/pricing) for current plan allowances.
+- A Logto tenant with **API resources** and **Custom JWT** ([Logto OSS](/logto-oss), a [Logto Cloud development tenant](/logto-cloud/tenant-settings#development), or a Cloud Pro or higher production tenant). For a Cloud Free production tenant or local Supabase CLI development, [use an imported ES256 signing key](#use-an-imported-signing-key).
+- An app integrated with a Logto SDK. This guide uses the [Vanilla JS quick start](/quick-starts/vanilla-js) (`@logto/browser`), and the same pattern applies to any Logto SDK.
 
-Supabase counts [third-party monthly active users](https://supabase.com/pricing) separately. The monthly allowance includes 50,000 on Free and 100,000 on Pro.
+## Step 1: Configure Logto \{#logto-integration}
 
-## Add the database role to Logto access tokens \{#logto-integration}
+### Create an API resource \{#create-an-api-resource}
 
-In the Logto Console, create an [API resource](/authorization/global-api-resources) with a unique identifier, such as `https://api.example.com/supabase`. Requesting this resource gives your app a JWT access token with that identifier as its audience (`aud`). Without a resource, Logto returns an opaque access token that Supabase can't verify.
+1. Go to <CloudLink to="/api-resources">Console > API resources</CloudLink> and create a new API resource.
+2. Give it a unique URI identifier, such as `https://api.example.com/supabase`.
 
-Go to **Custom JWT > User access token** and [add custom claims](/developers/custom-token-claims/create-script). Set the Postgres role only for this resource. If you already have a script, merge this condition into it and preserve your other claims.
+**Why is this needed?** Without a resource indicator, Logto issues an opaque access token that Supabase cannot verify. The identifier is purely a logical URI placed in the token's `aud` claim; it does not need to be a reachable URL or match your Supabase project URL.
+
+### Add the Postgres `role` claim with Custom JWT \{#add-the-postgres-role-claim-with-custom-jwt}
+
+1. Go to <CloudLink to="/customize-jwt">Console > Custom JWT</CloudLink>, select **User access token**, and click **Add custom claims** (see [Create a custom access token script](/developers/custom-token-claims/create-script)).
+2. Add the `role` claim only for your Supabase API resource. If you already have a script, merge this condition into it and preserve your existing claims:
 
 ```js
 const getCustomJwtClaims = async ({ token }) => {
@@ -38,21 +55,40 @@ const getCustomJwtClaims = async ({ token }) => {
 };
 ```
 
-Use the **user access token** for Supabase. Custom JWT supports user and machine-to-machine access tokens, but doesn't modify ID tokens. In a machine-to-machine token, `sub` identifies the application, not a user.
+**Why inject `role: 'authenticated'`?** Supabase maps the JWT's `role` claim to a Postgres database role on every Data API, Storage, and Realtime request. Without `role: 'authenticated'`, even a valid Logto JWT runs as the `anon` role and fails every `to authenticated` RLS policy.
 
-## Restrict posts to their owners \{#create-row-level-security-policy}
+:::note
+Use **User access token** for end-user Supabase access. Custom JWT supports user and machine-to-machine access tokens, not ID tokens. In a machine-to-machine access token, `sub` identifies the application rather than a user.
+:::
 
-Run the following SQL in the Supabase SQL Editor for a new table. Store Logto user IDs as `text` because `auth.uid()` expects a UUID. The default value assigns each new post to the current user, and `with check` prevents users from assigning posts to someone else.
+## Step 2: Add Logto in Supabase Third-Party Auth \{#configure-third-party-auth}
+
+1. In the Supabase Dashboard, go to **Authentication > Sign In / Providers > Third-Party Auth > Add provider > Custom OIDC**.
+2. Set **Issuer URL** to `https://<your-logto-domain>/oidc` and save.
+
+Use the exact Logto domain your app uses to sign in, with **no trailing slash** (`/`), so the URL matches the token's `iss` claim byte for byte.
+
+Supabase Cloud accepts Logto's default **ES384** (EC P-384) signature, RFC 9068 `at+jwt` token type, and custom `aud` claim out of the box. You don't need to change Logto's signing algorithm to RS256.
+
+## Step 3: Create the table and RLS policies \{#create-row-level-security-policy}
+
+Logto user IDs are short strings rather than UUIDs. Supabase's built-in `auth.uid()` casts `sub` to `uuid` and fails on non-UUID subjects. Store `user_id` as `text` and read `(select auth.jwt()->>'sub')` directly in your policies instead.
+
+Run the following SQL in the Supabase SQL Editor:
 
 ```sql
 create table public.posts (
   id bigint generated always as identity primary key,
+  -- Auto-assign new rows to the current Logto user
   user_id text not null default (auth.jwt()->>'sub'),
   title text not null
 );
 
 create index posts_user_id_idx on public.posts (user_id);
+
 alter table public.posts enable row level security;
+
+-- Required if "Grant API access to new tables automatically" was disabled at project creation
 grant select, insert on public.posts to authenticated;
 
 create policy "Read own posts" on public.posts
@@ -64,92 +100,159 @@ create policy "Create own posts" on public.posts
   with check ((select auth.jwt()->>'sub') = user_id);
 ```
 
-The `grant` is required if you cleared **Grant API access to new tables automatically** when creating the project. Grants allow operations on the table, while [RLS](https://supabase.com/docs/guides/database/postgres/row-level-security) limits which rows those operations can affect. Wrapping the claim lookup in `select` lets Postgres cache the result once per statement with an `InitPlan`.
+Key details in this schema:
 
-If your project also trusts Supabase Auth or another issuer, two users can have the same `sub`. For a Logto-only table, add this **restrictive** policy so both the issuer and ownership checks must pass. Replace the issuer with the exact URL you registered.
+- **`grant` vs. RLS:** Postgres grants allow table-level operations, while [Row Level Security (RLS)](https://supabase.com/docs/guides/database/postgres/row-level-security) restricts which rows each user can affect. If you unchecked **Grant API access to new tables automatically** when creating your Supabase project, omitting `grant` causes permission errors even when RLS policies exist.
+- **`(select auth.jwt()->>'sub')`:** Wrapping the claim lookup in `select` lets Postgres cache the value once per statement using an `InitPlan` instead of re-evaluating it per row.
+- **`default` + `with check`:** The column default populates `user_id` automatically on insert, while `with check` stops a caller from forging another user's `user_id`. Add matching `grant update, delete` statements and `for update` / `for delete` policies when your app supports editing or deleting rows.
+
+### Restrict by issuer when sharing a project with other auth providers \{#restrict-by-issuer}
+
+If your Supabase project also uses Supabase Auth or another Third-Party Auth provider, two users from different issuers can share the same `sub` value. For a Logto-only table, add a **restrictive** policy so both the issuer check and ownership policies must pass. Replace the issuer with the exact URL you registered (no trailing slash):
 
 ```sql
 create policy "Require the Logto issuer" on public.posts
-  as restrictive to authenticated
-  using ((select auth.jwt()->>'iss') = 'https://<your-logto-domain>/oidc');
+  as restrictive
+  for all to authenticated
+  using ((select auth.jwt()->>'iss') = 'https://<your-logto-domain>/oidc')
+  with check ((select auth.jwt()->>'iss') = 'https://<your-logto-domain>/oidc');
 ```
 
-## Connect the Supabase client \{#connect-the-supabase-client}
+## Step 4: Connect the Supabase client and verify \{#connect-the-supabase-client}
 
-Follow the [Vanilla JS quick start](/quick-starts/vanilla-js) to set up sign-in and install `@supabase/supabase-js`. Add the resource to your existing Logto client before signing in. Use your Supabase project URL and **publishable key** (`sb_publishable_...`) from the Dashboard.
+Install `@supabase/supabase-js` in your app, then copy your **Project URL** from **Project Settings > Data API** and your **publishable key** (`sb_publishable_...`) from **Project Settings > API Keys** in the Supabase Dashboard.
 
-```js
+Add your API resource to `LogtoClient` and pass an `accessToken` callback to `createClient`:
+
+```ts
 import LogtoClient from '@logto/browser';
 import { createClient } from '@supabase/supabase-js';
 
 const resource = 'https://api.example.com/supabase';
+
 const logtoClient = new LogtoClient({
   endpoint: 'https://<your-logto-domain>',
   appId: '<your-logto-app-id>',
+  // Requesting this resource tells Logto to issue a JWT access token instead of an opaque token.
+  // Users who already signed in before you added `resources` must sign out and sign in again.
   resources: [resource],
 });
 
 const supabase = createClient('https://<project-ref>.supabase.co', 'sb_publishable_...', {
+  // Supabase invokes this callback immediately on init (for Realtime) and before each request.
+  // Guarding with isAuthenticated() avoids errors before sign-in.
   accessToken: async () => {
     if (!(await logtoClient.isAuthenticated())) {
       return null;
     }
-    return logtoClient.getAccessToken(resource);
+
+    return (await logtoClient.getAccessToken(resource)) ?? null;
   },
 });
 ```
 
-The `accessToken` callback lets the Logto SDK refresh expired tokens. Avoid setting a static `global.headers.Authorization` header. For trusted backend jobs that must bypass RLS, use a separate server-only client with a secret key (`sb_secret_...`) instead of the legacy `service_role` key. Never send a secret key to the browser.
+Keep these client rules in mind:
 
-After handling the Logto sign-in callback, create a post and read the visible rows:
+- **Use `accessToken`, not a static header:** Passing the `accessToken` callback lets the Logto SDK refresh expired tokens automatically. Avoid setting a static `global.headers.Authorization` header.
+- **`supabase.auth.*` is disabled:** When `accessToken` is configured, Logto owns authentication and calling any `supabase.auth.*` method throws an error.
+- **Server-side and M2M access:** For trusted backend jobs or [machine-to-machine services](/quick-starts/m2m) that must bypass RLS, verify the caller on your backend (for example, validate the Logto M2M access token) and use a separate server-only Supabase client with a **secret key** (`sb_secret_...`, from **Project Settings > API Keys**) instead of the legacy `service_role` key. Never expose a secret key to the browser.
 
-```js
+### Verify your setup \{#verify-your-setup}
+
+After handling the Logto sign-in callback, insert a post and query visible rows:
+
+```ts
 await supabase.from('posts').insert({ title: 'My first post' }).throwOnError();
+
 const { data: posts } = await supabase.from('posts').select('*').throwOnError();
 console.log(posts);
+// [{ id: 1, user_id: '<your-logto-user-id>', title: 'My first post' }]
 ```
 
-Sign in as a second user and run only the `select` query. You should see an empty array if that user has no posts. An insert with the first user's `user_id` should fail the RLS check.
+To verify isolation between users:
 
-## Migrate existing policies \{#migrate-existing-policies}
+1. Sign in as a second Logto user and run only the `select` query. It should return `[]`.
+2. Attempt `supabase.from('posts').insert({ title: 'Spoofed', user_id: '<first-user-id>' })`. It should fail with an RLS violation.
 
-If your backend still signs JWTs with a `userId` claim, replace calls to `auth.user_id()` or `public.user_id()` directly in your policies. For example, substitute your existing policy name here:
+If a request fails during verification, check these common causes:
+
+- **`permission denied for table posts`:** Either the `grant select, insert on public.posts to authenticated;` statement was skipped, or the Custom JWT script did not add `role: 'authenticated'` (causing requests to fall back to `anon`).
+- **`401` or invalid JWT:** Confirm the issuer URL in Supabase has no trailing slash and matches your Logto domain, and verify you signed in **after** adding `resources` to `LogtoClient` so an opaque token isn't being sent.
+
+## Migrate existing `auth.user_id()` policies \{#migrate-existing-policies}
+
+If an older integration signs custom JWTs with a `userId` claim and uses a custom `auth.user_id()` or `public.user_id()` helper, replace the helper calls directly with `auth.jwt()` in your policies. Substitute your existing policy name:
 
 ```sql
 alter policy "Users can view own posts" on public.posts
   using ((select auth.jwt()->>'userId') = user_id);
 ```
 
-Update any `with check` expressions and migration scripts too. You don't need to drop a function from the managed `auth` schema or create one in `public`. Using `auth.jwt()` avoids exposing a new function through PostgREST RPC and avoids the Security Advisor `0011_function_search_path_mutable` warning for that helper.
+Update any `with check` expressions and SQL migration files as well. You don't need to drop a function from the managed `auth` schema or recreate it in `public`. Reading `auth.jwt()` directly avoids exposing a helper function through PostgREST RPC and avoids the Supabase Security Advisor `0011_function_search_path_mutable` warning.
 
-To retire the shared HS256 secret, first confirm that the old `userId` values match Logto's `sub` values. Switch the client and policies together to use Third-Party Auth, `sub`, and the `authenticated` role. Replace the legacy `anon` key with a publishable key before disabling legacy keys.
+To retire a shared legacy HS256 JWT secret with zero downtime:
 
-## Keep Supabase Auth for federated sign-in \{#keep-supabase-auth}
+1. Confirm existing `userId` values in your tables match Logto's `sub` values.
+2. Enable Third-Party Auth in Supabase and temporarily accept both claims in your policies: `(select coalesce(auth.jwt()->>'sub', auth.jwt()->>'userId')) = user_id`.
+3. Roll out the `accessToken` client with a publishable key (`sb_publishable_...`). Once legacy tokens expire, tighten the policies to `(select auth.jwt()->>'sub') = user_id` and disable legacy keys (`anon` and the HS256 JWT secret).
 
-Choose this alternative if you need Supabase sessions, UUID foreign keys to `auth.users`, or existing `auth.uid()` policies. Supabase Auth handles the sign-in callback and issues its own session. It can automatically link identities with the same verified email address, so existing users can switch to Logto gradually.
+## Use an imported ES256 signing key \{#use-an-imported-signing-key}
 
-1. In Logto, create a **Traditional web** application. Add `https://<project-ref>.supabase.co/auth/v1/callback` as a redirect URI.
-2. In Supabase Auth, add a [custom provider](https://supabase.com/docs/guides/auth/custom-oauth-providers) using **Auto-discovery (OIDC)**. Set the identifier to `custom:logto`, the issuer to `https://<your-logto-domain>/oidc`, and the client ID and secret to the Logto app ID and secret.
-3. Set the scopes to **`openid email`** and save. Make sure your users have an email address in Logto.
+If you are on a Logto Cloud Free production tenant (without Custom JWT) or developing locally with the Supabase CLI (whose `config.toml` does not currently support Custom OIDC), your backend can mint short-lived ES256 JWTs signed with a key imported into Supabase.
+
+1. Generate an ES256 key pair with the Supabase CLI. Keep the private JWK on your server, out of version control, and use separate keys for development and production:
+
+   ```bash
+   supabase gen signing-key --algorithm ES256
+   ```
+
+2. Register the key in Supabase:
+
+   - **Supabase Cloud:** Go to **Project Settings > JWT Signing Keys**, create a new standby key by importing the **single private JWK object** (not wrapped in an array), and then click **Rotate key** to activate it. Standby keys are not accepted for verification until rotated.
+   - **Local Supabase CLI:** Wrap the JWK in a **JSON array** (for example, `supabase/signing_key.json`), add `signing_keys_path = "./signing_key.json"` under `[auth]` in `supabase/config.toml` (path relative to `supabase/`), and restart the stack with `supabase stop && supabase start`.
+
+3. On your authenticated backend, read the verified Logto user ID from the server session and mint a short-lived JWT with `alg: 'ES256'`, the key's `kid`, and `typ: 'JWT'` in the header:
+
+   ```ts
+   import { importJWK, SignJWT } from 'jose';
+
+   const privateJwk = JSON.parse(process.env.SUPABASE_SIGNING_JWK!);
+   const signingKey = await importJWK(privateJwk, 'ES256');
+
+   export async function mintSupabaseToken(logtoUserId: string) {
+     return new SignJWT({
+       sub: logtoUserId,
+       role: 'authenticated',
+     })
+       .setProtectedHeader({ alg: 'ES256', kid: privateJwk.kid, typ: 'JWT' })
+       .setIssuedAt()
+       .setExpirationTime('5m')
+       .sign(signingKey);
+   }
+   ```
+
+4. On the client, initialize Supabase with the publishable key and fetch a fresh token from your backend inside the `accessToken` callback. Reuse the `auth.jwt()->>'sub'` RLS policies above. If you enforce an `iss` restrictive policy, set `.setIssuer(...)` in `SignJWT` and match that exact issuer in the policy.
+
+## Alternative: Keep Supabase Auth (Custom OIDC provider) \{#keep-supabase-auth}
+
+Use this constrained alternative only if your existing schema strictly depends on `auth.users` UUID foreign keys, `auth.uid()` policies, or gradual email-based identity linking in Supabase Auth. In this architecture, Supabase Auth handles the OIDC callback and issues its own sessions; you do not install a Logto SDK in your frontend.
 
 :::caution
-Omit `profile` because of a [known compatibility limitation](https://github.com/logto-io/logto/issues/6589). Logto returns `updated_at` in milliseconds for backward compatibility, while Supabase Auth expects seconds. Requesting `profile` can cause `500 Database error saving new user` with `Time.MarshalJSON: year outside of range [0,9999]` in the Auth logs.
+You **must omit the `profile` scope** because of a known compatibility limitation ([logto-io/logto#6589](https://github.com/logto-io/logto/issues/6589), closed as not planned). Logto returns `updated_at` in 13-digit milliseconds for backward compatibility, while Supabase Auth expects 10-digit seconds. Requesting `profile` **will fail** with `500 Database error saving new user` (`Time.MarshalJSON: year outside of range [0,9999]` in Supabase Auth logs).
+
+Because `profile` must be omitted, claims such as `name`, `picture`, and `preferred_username` are **not** synced into `auth.users`.
 :::
 
-Use a regular Supabase client **without** the `accessToken` callback. Start sign-in with the provider identifier you configured:
+1. In <CloudLink to="/applications">Console > Applications</CloudLink>, create a first-party **Traditional web** application (rather than a third-party app, to avoid an extra consent screen) and add `https://<project-ref>.supabase.co/auth/v1/callback` as a redirect URI.
+2. In the Supabase Dashboard, go to **Authentication > Sign In / Providers > Custom Providers > New Provider > Auto-discovery (OIDC)**.
+3. Set the identifier with the `custom:` prefix (for example, `custom:logto`), set **Issuer URL** to `https://<your-logto-domain>/oidc` (no trailing slash), and enter your Logto App ID and App Secret.
+4. Set **Scopes** to **`openid email`** (omit `profile`) and save. By default, Supabase requires an email claim from the provider (verified emails can automatically link to existing Supabase Auth users; set `email_optional` if your users sign in without an email).
+5. Use a standard Supabase client **without** the `accessToken` callback and start sign-in with your configured provider identifier:
 
-```js
+```ts
 import { createClient } from '@supabase/supabase-js';
 
 const supabase = createClient('https://<project-ref>.supabase.co', 'sb_publishable_...');
+
 await supabase.auth.signInWithOAuth({ provider: 'custom:logto' });
 ```
-
-## Use an imported signing key \{#use-an-imported-signing-key}
-
-If you can't use Custom JWT or need a local Supabase stack, your backend can issue short-lived JWTs using an imported ES256 key. The Supabase CLI doesn't currently support Custom OIDC in `config.toml`.
-
-1. Run `supabase gen signing-key --algorithm ES256`. Keep the private key on the server and out of source control.
-2. For Supabase Cloud, import the private JWK under [JWT Signing Keys](https://supabase.com/docs/guides/auth/signing-keys). For local development, set `signing_keys_path` under `[auth]` in `supabase/config.toml` to a JSON file containing an array of signing keys and restart the stack. Use separate keys for development and production.
-3. On the backend, read the Logto user ID from the authenticated server session. Sign a JWT with `alg: ES256` and the key's `kid` in the header. Set `sub` to the verified user ID, `role` to `authenticated`, and `exp` to a Unix timestamp in seconds a few minutes in the future.
-4. Use the publishable key and return the short-lived JWT from the client's `accessToken` callback. Reuse the ownership policies above. If you restrict issuers, set `iss` to your backend's issuer and match it in the policy.
