@@ -6,10 +6,12 @@ import test from 'node:test';
 
 import { ESLint } from 'eslint';
 import { execa } from 'execa';
+import { load } from 'js-yaml';
 
 import {
   normalizeTranslatedMdx,
   normalizeTranslatedMdxAfterAutofix,
+  restoreDocumentId,
 } from './translate.normalize.mjs';
 import { prepareTranslatedMdx } from './translate.validate.mjs';
 
@@ -21,6 +23,34 @@ const broken = `<CloudLink to="/user">
 `;
 const lint = new ESLint();
 const autofix = new ESLint({ fix: true });
+
+test('preserves the source document ID without replacing translated titles or example IDs', () => {
+  const source = '---\nid: built-in-email-service\ntitle: Email service\n---\n';
+  const body = '\n```yaml\nid: example\n```\n';
+  const translated = `---\nid: 내장-이메일-서비스\ntitle: 이메일 서비스\n---\n${body}`;
+  const expected = translated.replace('내장-이메일-서비스', 'built-in-email-service');
+  assert.equal(restoreDocumentId(source, translated), expected);
+  assert.equal(restoreDocumentId(source, expected), expected);
+  assert.equal(restoreDocumentId(source, body), body);
+  assert.equal(restoreDocumentId(body, translated), translated);
+});
+
+test('quotes translated front matter starting with inline code without touching the body', async () => {
+  const description = '`acr_values` と `max_age` を使って "MFA" を要求します。';
+  const body = '\n\n```yaml\ndescription: `example`\n```\n';
+  const input = `---\nsidebar_position: 3.5\ndescription: ${description}\n---${body}`;
+
+  for (const normalize of [normalizeTranslatedMdx, normalizeTranslatedMdxAfterAutofix]) {
+    const output = normalize(input);
+    assert.deepEqual(load(output.split('---')[1]), { sidebar_position: 3.5, description });
+    assert.ok(output.endsWith(body));
+    assert.equal(normalize(output), output);
+  }
+
+  const prepared = await prepareTranslatedMdx(input, filePath);
+  assert.equal(load(prepared.split('---')[1]).description, description);
+  assert.equal(await prepareTranslatedMdx(prepared, filePath), prepared);
+});
 
 test('only syncs heading IDs when the translated heading structure matches', async (t) => {
   const cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'heading-ids-'));

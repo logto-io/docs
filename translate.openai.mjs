@@ -2,6 +2,7 @@ import { HttpsProxyAgent } from 'https-proxy-agent';
 import { OpenAI } from 'openai';
 import picocolors from 'picocolors';
 
+import { restoreDocumentId } from './translate.normalize.mjs';
 import { sampleInput, sampleTranslations } from './translate.samples.mjs';
 import { asIsTerms, patterns, terms } from './translate.terms.mjs';
 
@@ -33,7 +34,7 @@ const buildInstructions = (locale, asIsTerms, terms, patterns) => {
   const isCJK = ['zh', 'ja', 'ko'].includes(locale);
 
   return [
-    'Keep frontmatter keys unchanged. Translate values, except for the `slug` and `tutorial_name` values.',
+    'Keep frontmatter keys unchanged. Translate values, except for the `id`, `slug`, and `tutorial_name` values.',
     'Do not translate JSON keys, inline code, component names, keys, URLs, or file paths.',
     `Do not translate the following terms, including their plural forms: ${asIsTerms.join(', ')}.`,
     `For all the keys in the following JSON object (case-insensitive matching), use the values as translations and append the untranslated content in parentheses. For example, if the JSON object is \`{ "${term1[0]}": "${term1[1]}", "${term2[0]}": "${term2[1]}" }\`, then translate "${term1[0]}" to "${term1[1]} (${term1[0]})" and "${term2[0]}" to "${term2[1]} (${term2[0]})". The JSON object is \`${JSON.stringify(terms)}\`.`,
@@ -170,6 +171,6 @@ export class OpenAiTranslate {
     }
     /* eslint-enable @silverhand/fp/no-let, @silverhand/fp/no-mutation */
 
-    return result;
+    return restoreDocumentId(content, result);
   }
 }

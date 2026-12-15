@@ -154,9 +154,30 @@ const normalizeMisplacedInlineCodeLinks = (content) =>
     '`$<identifier>` [$<label>]($<destination>)'
   );
 
+const frontMatterPattern = /^---[ \t]*\r?\n[\s\S]*?\n---[ \t]*(?=\r?\n|$)/;
+
+// Docusaurus derives the route from the document ID, even in translated docs.
+export const restoreDocumentId = (source, translation) => {
+  const idPattern = /^id:[ \t]*.*$/m;
+  const sourceId = source.match(frontMatterPattern)?.[0].match(idPattern)?.[0];
+
+  return sourceId
+    ? translation.replace(frontMatterPattern, (header) => header.replace(idPattern, () => sourceId))
+    : translation;
+};
+
+// YAML reserves leading backticks, but a translation may move inline code to the start.
+const normalizeFrontMatter = (content) =>
+  content.replace(frontMatterPattern, (header) =>
+    header.replaceAll(
+      /^(description|title|sidebar_label):[ \t]+(`.*)$/gm,
+      (_, key, value) => `${key}: ${JSON.stringify(value)}`
+    )
+  );
+
 const normalizeStructure = (content) =>
   normalizeMisplacedInlineCodeLinks(
-    normalizeDetailsClosingTags(normalizeMultilineCustomComponents(content))
+    normalizeDetailsClosingTags(normalizeMultilineCustomComponents(normalizeFrontMatter(content)))
   );
 
 export const normalizeTranslatedMdxAfterAutofix = (content) =>

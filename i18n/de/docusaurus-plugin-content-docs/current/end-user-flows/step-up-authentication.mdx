@@ -1,55 +1,57 @@
 ---
-description: Reauthentifizierung oder Multi-Faktor-Sicherung mit acr_values und max_age anfordern, RFC 9470 Challenges ausgeben und acr, amr sowie auth_time in Tokens validieren.
+description: Fordere eine erneute Authentifizierung oder Multi-Faktor-Authentifizierung mit acr_values und max_age an, stelle RFC-9470-Challenges aus und validiere acr, amr und auth_time in Tokens.
 sidebar_label: Step-up-Authentifizierung
 sidebar_position: 3.5
 ---
 
-# Step-up-Authentifizierung (Step-up authentication)
+# Step-up-Authentifizierung
 
-Step-up-Authentifizierung ermöglicht es einer Anwendung, vor der Durchführung sensibler Operationen – wie der Autorisierung einer Zahlung, dem Anzeigen vertraulicher Datensätze oder dem Ändern von Kontosicherheitseinstellungen – eine kürzlich erfolgte Benutzer-Authentifizierung oder ein höheres Authentifizierungs-Sicherheitsniveau zu verlangen, ohne den Benutzer abzumelden.
+Mit Step-up-Authentifizierung kann eine Anwendung vor sensiblen Vorgängen eine kürzlich erfolgte Benutzerauthentifizierung oder ein höheres Authentifizierungsniveau verlangen – etwa vor der Autorisierung einer Zahlung, dem Anzeigen vertraulicher Datensätze oder dem Ändern der Sicherheitseinstellungen eines Kontos –, ohne den Benutzer abzumelden.
 
-Logto implementiert standardbasierte Step-up-Authentifizierung auf Basis von [OpenID Connect Core](https://openid.net/specs/openid-connect-core-1_0.html), [RFC 9470 (OAuth 2.0 Step Up Authentication Challenge Protocol)](https://www.rfc-editor.org/rfc/rfc9470.html) und [RFC 8176 (Authentication Method Reference Values)](https://www.rfc-editor.org/rfc/rfc8176.html):
+Logto implementiert eine standardbasierte Step-up-Authentifizierung auf Grundlage von [OpenID Connect Core](https://openid.net/specs/openid-connect-core-1_0.html), [RFC 9470 (OAuth 2.0 Step Up Authentication Challenge Protocol)](https://www.rfc-editor.org/rfc/rfc9470.html) und [RFC 8176 (Authentication Method Reference Values)](https://www.rfc-editor.org/rfc/rfc8176.html):
 
-1. Geschützte Ressourcenserver fordern bei unzureichenden Tokens mit `401 Unauthorized` und einem RFC 9470 `WWW-Authenticate`-Header, der `acr_values` und `max_age` enthält, eine Nachbesserung an.
-2. Deine Anwendung startet einen Authorization Code Flow mit `acr_values` und `max_age`. Wenn bereits eine authentifizierte Sitzung besteht, pinnt Logto den angemeldeten Benutzer und fordert nur die fehlende Verifizierung an.
-3. Logto zeichnet den erreichten Authentifizierungskontext (`acr`, `amr` und `auth_time`) in der Sitzung auf und gibt ihn in ID-Tokens, JWT-Zugangstokens und introspektiven Antworten für opake Tokens aus.
+1. Geschützte Ressourcenserver fordern unzureichende Tokens mit `401 Unauthorized` und einem RFC-9470-`WWW-Authenticate`-Header mit `acr_values` und `max_age` heraus.
+2. Deine Anwendung startet einen Authorization Code Flow mit `acr_values` und `max_age`. Wenn bereits eine authentifizierte Sitzung besteht, bindet Logto die Anfrage an den angemeldeten Benutzer und fordert nur die noch fehlende Verifizierung an.
+3. Logto speichert den erreichten Authentifizierungskontext (`acr`, `amr` und `auth_time`) in der Sitzung und gibt ihn in ID-Tokens, JWT-Zugangstokens und Introspektionsantworten für opake Tokens aus.
 
 ```mermaid
 sequenceDiagram
   participant App as Deine Anwendung (Frontend)
   participant API as Geschützter Ressourcenserver (Backend)
-  participant OP as Logto OIDC Provider
+  participant OP as Logto-OIDC-Anbieter
   participant UX as Logto Experience
 
-  App->>API: Anfrage für sensible Operation mit aktuellem Zugangstoken
+  App->>API: Sensiblen Vorgang mit aktuellem Zugangstoken anfordern
   API-->>App: 401 Unauthorized + WWW-Authenticate (acr_values, max_age)
   App->>OP: GET /oidc/auth (acr_values, max_age, PKCE, state)
-  OP->>OP: Bewertung von Sitzungs-acr und auth_time
+  OP->>OP: Sitzungs-acr und auth_time auswerten
   alt Sitzung erfüllt die erste angeforderte Klasse innerhalb von max_age
-    OP-->>App: Redirect mit Autorisierungscode (kein UI)
+    OP-->>App: Mit Autorisierungscode weiterleiten (keine UI)
   else Step-up erforderlich
-    OP->>UX: Starte Step-up mit festgelegtem Subjekt
-    UX->>UX: Überprüfe nur den fehlenden Faktor
-    UX->>OP: Übermittle erreichte acr und amr
-    OP-->>App: Redirect mit Autorisierungscode
+    OP->>UX: Step-up mit festgelegtem Subjekt starten
+    UX->>UX: Nur den fehlenden Faktor verifizieren
+    UX->>OP: Erreichtes acr und amr übermitteln
+    OP-->>App: Mit Autorisierungscode weiterleiten
   end
-  App->>OP: POST /oidc/token (Code einlösen)
+  App->>OP: POST /oidc/token (Code austauschen)
   OP-->>App: ID-Token + Zugangstoken (acr, amr, auth_time)
-  App->>API: Wiederhole sensible Operation mit erhöhtem Zugangstoken
+  App->>API: Sensiblen Vorgang mit erhöhtem Zugangstoken wiederholen
   API-->>App: 200 OK
 ```
 
-## Authentifizierungskontext-Modell (Authentication context model) \{#authentication-context-model}
+Verwende OIDC-Step-up, wenn dein Backend ein Benutzerzugangstoken benötigt, das eine kürzlich erfolgte Authentifizierung oder ein höheres Sicherheitsniveau nachweist. Wenn deine Anwendung für eine bestimmte Aktion einen Code aus einer registrierten Authenticator-App in der eigenen UI erfassen und verifizieren muss, siehe [Einen TOTP-Code in deiner Anwendung verifizieren](/end-user-flows/mfa/authenticator-app-otp#verify-a-totp-code-in-your-application). Diese Prüfung verifiziert den Code, ohne den OIDC-Authentifizierungskontext des Benutzers zu ändern.
 
-Jede Anmeldung, Registrierung und Step-up, die über die Logto Experience abgeschlossen wird, zeichnet drei Standard-Ansprüche (Claims) in der OIDC-Sitzung auf, unabhängig davon, ob die Anwendung `acr_values` angefordert hat:
+## Modell des Authentifizierungskontexts \{#authentication-context-model}
 
-| Claim       | Typ        | Beschreibung                                                                                                 |
-| ----------- | ---------- | ------------------------------------------------------------------------------------------------------------ |
-| `acr`       | `string`   | Authentication Context Class Reference – das erreichte Sicherheitsniveau. Fehlt, wenn keines erreicht wurde. |
-| `amr`       | `string[]` | Authentication Methods References – die in dieser Interaktion verwendeten Verifizierungsmethoden.            |
-| `auth_time` | `number`   | Epoch-Timestamp (in Sekunden), wann die Endbenutzer-Authentifizierung abgeschlossen wurde.                   |
+Bei jeder Anmeldung, Registrierung und jedem Step-up, der über Logto Experience abgeschlossen wird, werden drei Standardansprüche in der OIDC-Sitzung gespeichert – unabhängig davon, ob die Anwendung `acr_values` angefordert hat:
 
-Logto gibt diese Fähigkeiten in OIDC Discovery (`/.well-known/openid-configuration` und `/.well-known/oauth-authorization-server`) bekannt:
+| Anspruch    | Typ        | Beschreibung                                                                                                            |
+| ----------- | ---------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `acr`       | `string`   | Authentication Context Class Reference – das erreichte Sicherheitsniveau. Wird weggelassen, wenn keines erreicht wurde. |
+| `amr`       | `string[]` | Authentication Methods References – die bei dieser Interaktion verwendeten Verifizierungsmethoden.                      |
+| `auth_time` | `number`   | Epoch-Zeitstempel (in Sekunden), zu dem die Endbenutzerauthentifizierung abgeschlossen wurde.                           |
+
+Logto gibt diese Funktionen in OIDC Discovery (`/.well-known/openid-configuration` und `/.well-known/oauth-authorization-server`) bekannt:
 
 ```json
 {
@@ -58,115 +60,115 @@ Logto gibt diese Fähigkeiten in OIDC Discovery (`/.well-known/openid-configurat
 }
 ```
 
-In ID-Tokens werden `acr`, `amr` und `auth_time` unter dem Standard-`openid`-Scope einbezogen, sofern sie in der Sitzung vorhanden sind. Bei Benutzer-Zugangstokens übernimmt Logto sie aus dem Autorisierungscode, Gerätecode oder Auffrischungstoken in JWT-Payloads und introspektiven Antworten für opake Tokens. Die Rotation von Auffrischungstokens bewahrt die ursprünglichen Werte von `acr`, `amr` und `auth_time` – das Auffrischen eines Tokens erhöht niemals `auth_time`. Andere Grant-Typen (wie Client Credentials und Token Exchange) geben keine Authentifizierungskontext-Claims aus.
+In ID-Tokens sind `acr`, `amr` und `auth_time` unter dem Standard-Scope `openid` enthalten, sofern sie in der Sitzung vorhanden sind. Bei Benutzerzugangstokens kopiert Logto sie aus dem Autorisierungscode, Gerätecode oder Auffrischungstoken in JWT-Payloads und Introspektionsantworten für opake Tokens. Die Rotation von Auffrischungstokens erhält die ursprünglichen Werte von `acr`, `amr` und `auth_time` – durch das Auffrischen eines Tokens wird `auth_time` nie aktualisiert. Andere Grant Types (z. B. Client Credentials und Token Exchange) geben keine Ansprüche zum Authentifizierungskontext aus.
 
-### Unterstützte ACR-Werte (Supported ACR values) \{#supported-acr-values}
+### Unterstützte ACR-Werte \{#supported-acr-values}
 
-Logto definiert zwei Authentication Context Class Reference (`acr`)-Werte:
+Logto definiert zwei Werte für die Authentication Context Class Reference (`acr`):
 
-| ACR-Wert            | Bedeutung                                                                                                                                                                                                                     | Erfüllt                                  |
-| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------- |
-| `urn:logto:acr:1fa` | Mindestens ein Faktor, den Logto direkt in der Interaktion verifiziert oder etabliert hat: Passwort, primärer E-Mail- oder SMS-Verifizierungscode, Magic Link (Einmal-Token bei Anmeldung) oder ein registrierter MFA-Faktor. | `urn:logto:acr:1fa`                      |
-| `urn:logto:acr:mfa` | Ein von Logto verifizierbarer Erstfaktor (`1fa`-Rolle) kombiniert mit einem `mfa`-Rollen-Nachweis eines **anderen** Faktors oder eine vom Benutzer verifizierte WebAuthn / Passkey-Bestätigung allein.                        | `urn:logto:acr:mfa`, `urn:logto:acr:1fa` |
+| ACR-Wert            | Bedeutung                                                                                                                                                                                                                                    | Erfüllt                                  |
+| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------- |
+| `urn:logto:acr:1fa` | Mindestens ein Faktor, den Logto in der Interaktion direkt verifiziert oder eingerichtet hat: Passwort, primärer E-Mail- oder Telefon-Verifizierungscode, Magic Link (einmaliges Token bei der Anmeldung) oder ein registrierter MFA-Faktor. | `urn:logto:acr:1fa`                      |
+| `urn:logto:acr:mfa` | Ein von Logto verifizierbarer Erstfaktor-Nachweis (Rolle `1fa`) in Kombination mit einem Nachweis der Rolle `mfa` von einem **anderen** Faktor oder allein eine vom Benutzer verifizierte WebAuthn- / Passkey-Assertion.                     | `urn:logto:acr:mfa`, `urn:logto:acr:1fa` |
 
-Die Erfüllungsrelation ist `urn:logto:acr:mfa` → `urn:logto:acr:1fa`: Jede Sitzung oder jedes Token mit `urn:logto:acr:mfa` erfüllt auch eine Anforderung für `urn:logto:acr:1fa`. Standard-ACR-Werte wie `phr` und `phrh` werden nicht unterstützt; WebAuthn- und Passkey-Zeremonien erfordern Benutzerverifizierung und werden `urn:logto:acr:mfa` zugeordnet.
+Die Erfüllungsbeziehung lautet `urn:logto:acr:mfa` → `urn:logto:acr:1fa`: Jede Sitzung und jedes Token mit `urn:logto:acr:mfa` erfüllt auch eine Anforderung für `urn:logto:acr:1fa`. Die standardmäßigen ACR-Werte `phr` und `phrh` werden nicht unterstützt; WebAuthn- und Passkey-Abläufe erfordern eine Benutzerverifizierung und entsprechen `urn:logto:acr:mfa`.
 
-Bei der Ableitung von `urn:logto:acr:mfa` klassifiziert Logto jede von Logto verifizierbare Methode nach der Rolle, die sie erfüllen kann:
+Bei der Ermittlung von `urn:logto:acr:mfa` ordnet Logto jede von Logto verifizierbare Methode anhand ihrer möglichen Rolle bei der Kombination ein:
 
-- **Erstfaktor (`1fa`)-Rolle**: Passwort, primärer E-Mail-Verifizierungscode, primärer SMS-Verifizierungscode und Einmal-Token (nur Anmeldung).
-- **Zweitfaktor (`mfa`)-Rolle**: Authenticator-App-OTP (TOTP), Backup-Code, MFA-E-Mail-Verifizierungscode und MFA-SMS-Verifizierungscode. Ein `mfa`-Rollen-Faktor, der ohne einen von Logto verifizierbaren Erstfaktor verifiziert wird (z. B. Social Sign-in + TOTP), erreicht `urn:logto:acr:1fa`, nicht `urn:logto:acr:mfa`.
-- **Selbstgenügsame (`both`)-Rolle**: Passkey-Anmeldung und WebAuthn-MFA mit Benutzerverifizierung erfüllen beide Rollen in einer Zeremonie und erreichen allein `urn:logto:acr:mfa`.
-- **Unterschiedliche-Faktoren-Regel**: `urn:logto:acr:mfa` erfordert zwei **verschiedene** Faktoren. Zwei Erstfaktoren (wie E-Mail-Code + Passwort bei Registrierung), zwei `mfa`-Rollen-Faktoren (wie TOTP + Backup-Code) oder zwei Nachweise desselben Kanals (wie primärer E-Mail-Code + MFA-E-Mail-Code) zählen als ein Faktor bzw. eine Rolle und erreichen `urn:logto:acr:1fa`.
-- **Vertrauenswürdige Geräte und adaptive MFA**: [Trusted-Device](/end-user-flows/mfa/trusted-devices)-Erfüllung und adaptive-MFA-Überspringen beweisen nichts in der aktuellen Interaktion und tragen nicht zu `acr` bei (eine Passwort-Anmeldung, die MFA über ein vertrauenswürdiges Gerät überspringt, ergibt `acr="urn:logto:acr:1fa"` und `amr=["pwd"]`).
+- **Erstfaktor-Rolle (`1fa`)**: Passwort, primärer E-Mail-Verifizierungscode, primärer Telefon-Verifizierungscode und einmaliges Token (nur bei der Anmeldung).
+- **Zweitfaktor-Rolle (`mfa`)**: OTP aus einer Authenticator-App (TOTP), Backup-Code, MFA-E-Mail-Verifizierungscode und MFA-Telefon-Verifizierungscode. Ein Faktor der Rolle `mfa`, der ohne einen von Logto verifizierbaren Erstfaktor verifiziert wird (z. B. Social Sign-in + TOTP), erreicht `urn:logto:acr:1fa`, nicht `urn:logto:acr:mfa`.
+- **Eigenständige Rolle (`both`)**: Die Anmeldung mit einem Passkey und WebAuthn-MFA mit Benutzerverifizierung erfüllen beide Rollen in einem einzigen Ablauf und erreichen allein `urn:logto:acr:mfa`.
+- **Regel für unterschiedliche Faktoren**: `urn:logto:acr:mfa` erfordert zwei **unterschiedliche** Faktoren. Zwei Erstfaktoren (z. B. E-Mail-Verifizierungscode + Passwort bei der Registrierung), zwei Faktoren der Rolle `mfa` (z. B. TOTP + Backup-Code) oder zwei Nachweise desselben zugrunde liegenden Kanals (z. B. primärer E-Mail-Code + MFA-E-Mail-Code) gelten als einzelner Faktor oder einzelne Rolle und erreichen `urn:logto:acr:1fa`.
+- **Vertrauenswürdige Geräte und adaptive MFA**: Die Erfüllung über ein [vertrauenswürdiges Gerät](/end-user-flows/mfa/trusted-devices) und das Überspringen aufgrund adaptiver MFA weisen in der aktuellen Interaktion nichts nach und tragen nicht zu `acr` bei (eine Anmeldung mit Passwort, bei der MFA aufgrund eines vertrauenswürdigen Geräts übersprungen wird, ergibt `acr="urn:logto:acr:1fa"` und `amr=["pwd"]`).
 
-Registrierungen zeichnen den Authentifizierungskontext nach denselben Regeln auf, da die beim Erstellen des Kontos hinterlegten Anmeldedaten dieses Konto beweisen. Zum Beispiel ergibt eine Registrierung mit Benutzername und Passwort `acr="urn:logto:acr:1fa"` und `amr=["pwd"]`.
+Für Registrierungen wird der Authentifizierungskontext nach denselben Regeln gespeichert, da die bei der Kontoerstellung eingerichteten Anmeldedaten das Konto nachweisen. Eine Registrierung mit Benutzername und Passwort ergibt beispielsweise `acr="urn:logto:acr:1fa"` und `amr=["pwd"]`.
 
-### AMR-Mapping \{#amr-mapping}
+### AMR-Zuordnung \{#amr-mapping}
 
 Logto befüllt `amr` mit Werten aus [RFC 8176](https://www.rfc-editor.org/rfc/rfc8176.html) sowie `fed` für föderierte Authentifizierung:
 
-| Logto-Verifizierungsmethode                                                                   | `amr`-Werte          | Trägt zu `acr` bei |
-| --------------------------------------------------------------------------------------------- | -------------------- | ------------------ |
-| Passwort (verifiziert oder neu gesetzt bei Registrierung oder Step-up)                        | `pwd`                | Ja (`1fa`-Rolle)   |
-| Primärer E-Mail-Verifizierungscode                                                            | `otp`                | Ja (`1fa`-Rolle)   |
-| Primärer SMS-Verifizierungscode                                                               | `sms`                | Ja (`1fa`-Rolle)   |
-| Einmal-Token / Magic Link (nur Anmeldung; nicht bei Step-up verfügbar)                        | `otp`                | Ja (`1fa`-Rolle)   |
-| Authenticator-App-OTP (TOTP, verifiziert oder neu gebunden)                                   | `otp`                | Ja (`mfa`-Rolle)   |
-| MFA-E-Mail-Verifizierungscode                                                                 | `otp`                | Ja (`mfa`-Rolle)   |
-| MFA-SMS-Verifizierungscode                                                                    | `sms`                | Ja (`mfa`-Rolle)   |
-| Backup-Code                                                                                   | `otp`                | Ja (`mfa`-Rolle)   |
-| WebAuthn-MFA oder Passkey-Anmeldung mit Benutzerverifizierung (verifiziert oder neu gebunden) | `pop`, `user`, `mfa` | Ja (`both`-Rollen) |
-| Social Sign-in oder Enterprise SSO                                                            | `fed`                | Nein               |
-| Jede Interaktion mit erreichtem `acr` = `urn:logto:acr:mfa`                                   | ergänzt `mfa`        | —                  |
+| Logto-Verifizierungsmethode                                                                    | `amr`-Werte          | Trägt zu `acr` bei |
+| ---------------------------------------------------------------------------------------------- | -------------------- | ------------------ |
+| Passwort (verifiziert oder bei der Registrierung oder beim Step-up neu festgelegt)             | `pwd`                | Ja (Rolle `1fa`)   |
+| Primärer E-Mail-Verifizierungscode                                                             | `otp`                | Ja (Rolle `1fa`)   |
+| Primärer Telefon-Verifizierungscode                                                            | `sms`                | Ja (Rolle `1fa`)   |
+| Einmaliges Token / Magic Link (nur bei der Anmeldung; beim Step-up nicht verfügbar)            | `otp`                | Ja (Rolle `1fa`)   |
+| OTP aus einer Authenticator-App (TOTP, verifiziert oder neu verknüpft)                         | `otp`                | Ja (Rolle `mfa`)   |
+| MFA-E-Mail-Verifizierungscode                                                                  | `otp`                | Ja (Rolle `mfa`)   |
+| MFA-Telefon-Verifizierungscode                                                                 | `sms`                | Ja (Rolle `mfa`)   |
+| Backup-Code                                                                                    | `otp`                | Ja (Rolle `mfa`)   |
+| WebAuthn-MFA oder Passkey-Anmeldung mit Benutzerverifizierung (verifiziert oder neu verknüpft) | `pop`, `user`, `mfa` | Ja (Rollen `both`) |
+| Social Sign-in oder Enterprise SSO                                                             | `fed`                | Nein               |
+| Jede Interaktion, deren erreichtes `acr` `urn:logto:acr:mfa` ist                               | Fügt `mfa` hinzu     | —                  |
 
 #### Föderierte Authentifizierung (`fed`) \{#federated-authentication-fed}
 
-Logto gibt `fed` aus, um anzuzeigen, dass der Benutzer sich über eine Upstream-Social- oder Enterprise-SSO-Bestätigung angemeldet hat, deren Methode Logto nicht direkt verifizieren kann.
+Logto gibt `fed` aus, um anzuzeigen, dass sich der Benutzer über eine vorgelagerte Social- oder Enterprise-SSO-Assertion authentifiziert hat, deren Methode Logto nicht direkt verifizieren kann.
 
-- Eine reine Social- oder Enterprise-SSO-Anmeldung oder -Registrierung zeichnet `amr=["fed"]` und einen frischen `auth_time` auf, **ohne `acr`-Claim**.
-- `fed` ist kein Erstfaktor, und das Wiederholen der Upstream-Anmeldung erhöht niemals `acr`. Das Abschließen eines von Logto verifizierbaren Faktors nach Social Sign-in (z. B. TOTP) ergibt `acr="urn:logto:acr:1fa"` und `amr=["fed", "otp"]`.
-- `auth_time` allein bietet keine Sicherheit – prüfe immer `acr` zusammen mit `auth_time`.
-- Welcher Upstream-Provider den Benutzer authentifiziert hat, wird in den Claims `identities` und `sso_identities` angezeigt, nicht in `amr` kodiert.
+- Eine reine Social- oder Enterprise-SSO-Anmeldung oder -Registrierung speichert `amr=["fed"]` und einen aktuellen `auth_time`, aber **keinen `acr`-Anspruch**.
+- `fed` ist kein Erstfaktor, und eine wiederholte Anmeldung beim vorgelagerten Anbieter erhöht `acr` nicht. Wird nach der Anmeldung über Social Sign-in ein von Logto verifizierbarer Faktor abgeschlossen (z. B. TOTP), ergibt sich `acr="urn:logto:acr:1fa"` und `amr=["fed", "otp"]`.
+- `auth_time` allein vermittelt kein Sicherheitsniveau – prüfe immer `acr` zusammen mit `auth_time`.
+- Welcher vorgelagerte Anbieter den Benutzer authentifiziert hat, wird in den Ansprüchen `identities` und `sso_identities` offengelegt und nicht in `amr` codiert.
 
-### Wie Step-up Sitzungs- und Token-Claims aktualisiert \{#how-step-up-updates-session-and-token-claims}
+### Auswirkungen von Step-up auf Sitzungs- und Token-Ansprüche \{#how-step-up-updates-session-and-token-claims}
 
-Wenn eine Autorisierungsanfrage mit `acr_values` auf einer bestehenden OIDC-Sitzung eingeht und Interaktion erfordert, wechselt Experience in den **Step-up-Modus**:
+Wenn eine Autorisierungsanfrage mit `acr_values` auf einer bestehenden OIDC-Sitzung eintrifft und eine Interaktion erfordert, wechselt Experience in den **Step-up-Modus**:
 
-- **Subjekt-Pinning und kumulatives ACR**: Logto pinnt das aktuelle Sitzungs-`sub` (kein Kontowechsel, keine Identitätseingabe, keine Registrierung) und fragt nur nach der fehlenden Sicherheit. Eindeutige Sitzungsmethoden bringen ihre Rollenpaarung in das Step-up ein:
-  - Eine Sitzung, die mit `pwd` oder `sms` authentifiziert wurde, liefert bereits einen `1fa`-Beitrag, sodass beim Step-up zu `urn:logto:acr:mfa` **nur** nach einem registrierten MFA-Faktor gefragt wird (auch wenn `max_age=0` oder `prompt=login` eine frische Authentifizierung erzwingen).
-  - Eine Social- oder Enterprise-SSO-Sitzung (`amr=["fed"]`) liefert keinen `1fa`-Beitrag, sodass zum Erreichen von `urn:logto:acr:mfa` zuerst ein Erstfaktor nachgewiesen (oder etabliert) werden muss, oder ein WebAuthn-Passkey verifiziert werden muss.
-- **`amr` und `auth_time` spiegeln nur die aktuelle Interaktion wider**: Bei einer Passwort-Sitzung ergibt die Verifizierung von TOTP während des Step-ups `acr="urn:logto:acr:mfa"`, `amr=["otp", "mfa"]` und einen neuen `auth_time`. **Vertrauensstellen müssen die Sicherheit aus `acr` ablesen und dürfen keinen Erstfaktor in `amr` suchen.**
-- **Sitzungsersetzung, kein Merge**: Nach Abschluss des Step-ups werden die Werte von `acr`, `amr` und `auth_time` der Sitzung durch den Kontext der neuen Interaktion ersetzt. Zum Beispiel setzt eine Passwort-Reauthentifizierung für `urn:logto:acr:1fa` die Sitzung auf `acr="urn:logto:acr:1fa"` und `amr=["pwd"]`. Bereits ausgestellte Tokens behalten die Claims, die bei ihrer Ausstellung festgehalten wurden.
-- **Policy-Überschreibungen und Seiteneffekte**: Das Anfordern von `urn:logto:acr:1fa` erfordert eine berechtigte aktive Verifizierung und führt die MFA-Policy des Tenants beim Anmelden nicht erneut aus. Das Anfordern von `urn:logto:acr:mfa` ignoriert Trusted-Device-Erfüllung, Benutzerpräferenzen `skipMfaOnSignIn` und adaptive-MFA-Nichtauslöser. Reines Step-up führt keine Anmelde-Seiteneffekte wie `PostSignIn`-Webhooks oder Aktionen aus.
+- **Bindung an das Subjekt und kumulatives ACR**: Logto bindet die Anfrage an den `sub` der aktuellen Sitzung (kein Kontowechsel, keine Eingabe einer Kennung und keine Registrierung) und fordert nur das noch fehlende Sicherheitsniveau an. Eindeutige Sitzungsmethoden behalten ihre Kombinationsrolle beim Step-up:
+  - Eine Sitzung, die mit `pwd` oder `sms` authentifiziert wurde, liefert bereits einen `1fa`-Beitrag. Ein Step-up auf `urn:logto:acr:mfa` fordert daher **nur** einen registrierten MFA-Faktor an (auch wenn `max_age=0` gilt oder `prompt=login` eine erneute Authentifizierung erzwingt).
+  - Eine Social- oder Enterprise-SSO-Sitzung (`amr=["fed"]`) liefert keinen `1fa`-Beitrag. Um `urn:logto:acr:mfa` zu erreichen, muss deshalb vor MFA ein Erstfaktor nachgewiesen oder eingerichtet oder ein WebAuthn-Passkey verifiziert werden.
+- **`amr` und `auth_time` beziehen sich nur auf die aktuelle Interaktion**: Wird bei einer Passwortsitzung während des Step-up TOTP verifiziert, ergibt sich `acr="urn:logto:acr:mfa"`, `amr=["otp", "mfa"]` und ein neuer `auth_time`. **Vertrauende Parteien müssen das Sicherheitsniveau anhand von `acr` ermitteln und dürfen in `amr` nicht nach einem Erstfaktor suchen.**
+- **Sitzung ersetzen, nicht zusammenführen**: Nach Abschluss des Step-up werden `acr`, `amr` und `auth_time` der Sitzung durch den bei der neuen Interaktion erreichten Kontext ersetzt. Bei einer erneuten Passwortauthentifizierung für `urn:logto:acr:1fa` wird die Sitzung beispielsweise auf `acr="urn:logto:acr:1fa"` und `amr=["pwd"]` gesetzt. Zuvor ausgestellte Tokens behalten die bei ihrer Ausstellung erfassten Ansprüche.
+- **Überschreibungen von Richtlinien und Nebenwirkungen**: Eine Anforderung für `urn:logto:acr:1fa` verlangt eine geeignete aktive Verifizierung und führt die MFA-Richtlinie für die Anmeldung des Tenants nicht erneut aus. Eine Anforderung für `urn:logto:acr:mfa` ignoriert die Erfüllung über vertrauenswürdige Geräte, die Benutzereinstellung `skipMfaOnSignIn` und Ergebnisse, bei denen adaptive MFA nicht ausgelöst wurde. Ein reiner Step-up führt keine Nebenwirkungen einer Anmeldung aus, etwa `PostSignIn`-Webhooks oder -Aktionen.
 
-Existiert keine authentifizierte OIDC-Sitzung, wenn `acr_values` angefordert wird, führt Logto den normalen Anmelde- oder Registrierungsflow durch und erzwingt das angeforderte ACR als Abschlussbedingung vor der Ausgabe des Autorisierungscodes.
+Wenn bei der Anforderung von `acr_values` keine authentifizierte OIDC-Sitzung besteht, führt Logto den normalen Anmelde- oder Registrierungsablauf aus und verlangt das angeforderte ACR als Abschlussbedingung, bevor der Autorisierungscode ausgestellt wird.
 
 ## Step-up-Authentifizierung anfordern \{#request-step-up-authentication}
 
-Übergebe `acr_values` und `max_age` bei einer Authorization Code Flow-Anfrage an `/oidc/auth`.
+Übergib `acr_values` und `max_age` in einer Authorization-Code-Flow-Anfrage an `/oidc/auth`.
 
-### Listen-Semantik von `acr_values` \{#ordered-list-semantics-of-acr-values}
+### Semantik der Reihenfolge von `acr_values` \{#ordered-list-semantics-of-acr-values}
 
-`acr_values` ist eine durch Leerzeichen getrennte Liste akzeptabler ACR-Werte in **Präferenzreihenfolge des Aufrufers** (z. B. `urn:logto:acr:mfa urn:logto:acr:1fa`). Logto ignoriert nicht erkannte Werte; wenn **keiner** der angeforderten Werte unterstützt wird (z. B. `acr_values=phr`), schlägt Logto sofort vor jeglicher UI fehl und leitet zu `redirect_uri` mit `error=unmet_authentication_requirements` weiter.
+`acr_values` ist eine durch Leerzeichen getrennte Liste akzeptabler ACR-Werte in **der vom Aufrufer bevorzugten Reihenfolge** (z. B. `urn:logto:acr:mfa urn:logto:acr:1fa`). Logto ignoriert nicht erkannte Werte. Wird **keiner** der angeforderten Werte unterstützt (z. B. `acr_values=phr`), bricht Logto sofort und ohne UI ab und leitet mit `error=unmet_authentication_requirements` an `redirect_uri` weiter.
 
 Wenn mindestens eine unterstützte Klasse angefordert wird:
 
-1. **Erste Klasse bereits erfüllt**: Wenn eine authentifizierte Sitzung die **erste** unterstützte Klasse in `acr_values` erfüllt, `max_age` einhält und `prompt=login` nicht angefordert wurde, gibt Logto sofort einen Autorisierungscode ohne UI aus.
-2. **Nur eine spätere Klasse erfüllt**: Wenn die Sitzung eine später gelistete Klasse, aber nicht die erste erfüllt – z. B. `acr_values="urn:logto:acr:mfa urn:logto:acr:1fa"` bei einer `1fa`-Sitzung – startet Logto dennoch eine Step-up-Interaktion, um die frühere Klasse (`urn:logto:acr:mfa`) zu erreichen.
-   - Kann der Benutzer `urn:logto:acr:mfa` erreichen (durch Verifizierung eines registrierten MFA-Faktors oder Registrierung eines solchen), fordert Experience dies an.
-   - Ist `urn:logto:acr:mfa` unerreichbar (z. B. kein registrierter MFA-Faktor und der Tenant bietet keinen registrierbaren TOTP- oder WebAuthn-Faktor), fällt Logto auf die nächste erreichbare Klasse zurück (`urn:logto:acr:1fa`). Wenn die Sitzung diese Rückfallklasse bereits erfüllt und keine frische Authentifizierung erzwungen wurde, beendet Logto ohne UI und bewahrt den ursprünglichen `auth_time` der Sitzung.
-3. **Striktes Scheitern mit `unmet_authentication_requirements`**: Logto gibt niemals ein Token mit einem schwächeren ACR aus als die Klasse, die die Interaktion anstrebt. Nur wenn **keine** gelistete Klasse erreichbar ist, leitet Logto mit `error=unmet_authentication_requirements` zu `redirect_uri` zurück.
+1. **Erste Klasse bereits erfüllt**: Erfüllt eine authentifizierte Sitzung die **erste** unterstützte Klasse in `acr_values`, entspricht sie `max_age` und wurde `prompt=login` nicht angefordert, stellt Logto sofort und ohne UI einen Autorisierungscode aus.
+2. **Nur eine spätere Klasse erfüllt**: Erfüllt die Sitzung eine später aufgeführte Klasse, aber nicht die erste – z. B. bei `acr_values="urn:logto:acr:mfa urn:logto:acr:1fa"` in einer `1fa`-Sitzung –, startet Logto dennoch eine Step-up-Interaktion, um die frühere Klasse (`urn:logto:acr:mfa`) zu erreichen.
+   - Kann der Benutzer `urn:logto:acr:mfa` erreichen (durch Verifizieren eines registrierten MFA-Faktors oder Registrieren eines solchen), fordert Experience diese Verifizierung an.
+   - Ist `urn:logto:acr:mfa` nicht erreichbar (z. B. hat der Benutzer keinen registrierten MFA-Faktor und der Tenant aktiviert keinen registrierbaren TOTP- oder WebAuthn-Faktor), wechselt Logto zur nächsten erreichbaren Klasse (`urn:logto:acr:1fa`). Erfüllt die Sitzung diese Ausweichklasse bereits und wurde keine erneute Authentifizierung erzwungen, schließt Logto den Vorgang ohne UI ab und behält den ursprünglichen `auth_time` der Sitzung bei.
+3. **Strikter Abbruch mit `unmet_authentication_requirements`**: Logto stellt niemals ein Token mit einem niedrigeren ACR als der von der Interaktion angestrebten Klasse aus. Nur wenn **keine** der aufgeführten Klassen erreichbar ist, leitet Logto mit `error=unmet_authentication_requirements` zurück an `redirect_uri`.
 
-### Strikte Anfragen vs. das Retry-mit-schwächerer-Klasse-Muster \{#strict-requests-vs-the-retry-with-weaker-class-pattern}
+### Strikte Anfragen und das Muster „mit niedrigerer Klasse erneut versuchen“ \{#strict-requests-vs-the-retry-with-weaker-class-pattern}
 
-Je nachdem, wie deine Anwendung mit Benutzern umgeht, die MFA nicht erfüllen können, wähle eines von zwei Mustern:
+Wähle je nachdem, wie deine Anwendung mit Benutzern umgeht, die MFA nicht erfüllen können, eines von zwei Mustern:
 
-- **Eine bestimmte Klasse strikt verlangen, dann in deiner App wiederholen oder verzweigen**: Fordere nur `acr_values=urn:logto:acr:mfa` an. Logto garantiert entweder ein `mfa`-Token oder ein Redirect mit `error=unmet_authentication_requirements`. Bei `unmet_authentication_requirements` kann dein Callback-Handler explizit entscheiden, ob die Autorisierung mit `acr_values=urn:logto:acr:1fa` wiederholt, die Operation blockiert oder die Anfrage in einen Genehmigungs-Workflow geleitet wird.
-- **Geordnete Rückfalloptionen in einer Anfrage deklarieren**: Fordere `acr_values="urn:logto:acr:mfa urn:logto:acr:1fa"` an. Logto strebt immer `mfa` an, wenn erreichbar, und fällt automatisch auf `1fa` zurück, wenn `mfa` für diesen Benutzer und Tenant nicht erreichbar ist. Überprüfe `acr` auf dem resultierenden Zugangstoken, um zu sehen, welches Niveau erreicht wurde.
+- **Eine bestimmte Klasse strikt verlangen und anschließend in deiner Anwendung erneut versuchen oder verzweigen**: Fordere nur `acr_values=urn:logto:acr:mfa` an. Logto garantiert entweder ein `mfa`-Token oder eine Weiterleitung mit `error=unmet_authentication_requirements`. Bei `unmet_authentication_requirements` kann dein Callback-Handler ausdrücklich entscheiden, ob er die Autorisierung mit `acr_values=urn:logto:acr:1fa` erneut versucht, den Vorgang blockiert oder die Anfrage an einen Genehmigungsablauf weiterleitet.
+- **Einen geordneten Fallback in einer Anfrage angeben**: Fordere `acr_values="urn:logto:acr:mfa urn:logto:acr:1fa"` an. Logto strebt `mfa` an, wann immer dies erreichbar ist, und wechselt automatisch nur dann auf `1fa`, wenn `mfa` für den jeweiligen Benutzer und Tenant nicht erreichbar ist. Prüfe `acr` im resultierenden Zugangstoken, um das erreichte Niveau zu ermitteln.
 
 :::note
-Das Verlassen eines Step-up-Bildschirms löst keinen Rückfall aus und benachrichtigt deine App nicht – es gibt keinen Abbruch-Endpunkt, und eine abgebrochene Interaktion läuft einfach ab oder wird durch die nächste Autorisierungsanfrage ersetzt. Halte den Status ausstehender Aktionen in deiner Anwendung und lösche ihn, wenn der Benutzer ohne Abschluss des Callbacks zurück navigiert.
+Wenn ein Benutzer einen Step-up-Bildschirm abbricht, wird kein Fallback ausgelöst und deine Anwendung wird nicht benachrichtigt – es gibt keinen Endpunkt zum Abbrechen, und eine abgebrochene Interaktion läuft einfach ab oder wird durch die nächste Autorisierungsanfrage ersetzt. Halte den Status ausstehender Aktionen in deiner Anwendung fest und lösche ihn, wenn der Benutzer zurücknavigiert, ohne den Callback abzuschließen.
 :::
 
-### Kombination von `max_age` und `acr_values` \{#combining-max-age-and-acr-values}
+### `max_age` und `acr_values` kombinieren \{#combining-max-age-and-acr-values}
 
-`max_age` gibt die maximal zulässige Zeitspanne in Sekunden seit der letzten aktiven Authentifizierung des Benutzers (`auth_time`) an:
+`max_age` gibt die maximal zulässige verstrichene Zeit in Sekunden seit der letzten aktiven Authentifizierung des Benutzers (`auth_time`) an:
 
-- `max_age` prüft `auth_time`, **nicht** das Token-`exp`. Das Auffrischen von Tokens setzt `auth_time` nie zurück.
-- `max_age=0` (oder `prompt=login`) erzwingt eine frische interaktive Verifizierung, auch wenn die Sitzung bereits das angeforderte `acr` enthält.
-- `max_age` **ohne** `acr_values` landet im regulären `/sign-in`-Flow und erzwingt kein Sicherheitsniveau – ein Benutzer kann sich mit Social Sign-in erneut authentifizieren und dabei `auth_time` aktualisieren, ohne ein `acr` zu erhalten. Wenn deine Operation sowohl Frische als auch von Logto verifizierte Sicherheit erfordert, sende immer **beides**: `acr_values` und `max_age`.
+- `max_age` prüft `auth_time`, **nicht** `exp` des Tokens. Durch das Auffrischen von Tokens wird `auth_time` nie zurückgesetzt.
+- `max_age=0` (oder `prompt=login`) erzwingt eine frische interaktive Verifizierung, selbst wenn die Sitzung bereits das angeforderte `acr` enthält.
+- `max_age` **ohne** `acr_values` führt zum regulären Ablauf unter `/sign-in` und erzwingt kein Sicherheitsniveau – ein Benutzer kann sich erneut über Social Sign-in authentifizieren und dabei `auth_time` aktualisieren, ohne ein `acr` zu erhalten. Wenn dein Vorgang sowohl Aktualität als auch ein von Logto verifiziertes Sicherheitsniveau erfordert, sende immer **beide** Werte: `acr_values` und `max_age`.
 
-### Stille Lückenerkennung mit `prompt=none` \{#silent-gap-detection-with-prompt-none}
+### Lücken still mit `prompt=none` erkennen \{#silent-gap-detection-with-prompt-none}
 
-Um zu prüfen, ob die aktuelle Logto-Sitzung des Benutzers bereits eine Sicherheits- und Frischeanforderung erfüllt, ohne UI anzuzeigen oder Enrollment anzubieten, kombiniere `prompt=none` mit `acr_values` (und optional `max_age`):
+Um zu prüfen, ob die aktuelle Logto-Sitzung des Benutzers bereits eine Anforderung an Sicherheitsniveau und Aktualität erfüllt, ohne UI anzuzeigen oder eine Registrierung anzubieten, kombiniere `prompt=none` mit `acr_values` (und optional `max_age`):
 
-- **Erfüllt**: Da `prompt=none` keine UI zur Präferenzverfolgung zulässt, gibt Logto einen Autorisierungscode aus, wenn die Sitzung **eine beliebige** unterstützte Klasse in `acr_values` innerhalb von `max_age` erfüllt.
-- **Authentifizierte Sitzung, Anforderung nicht erfüllt oder veraltet**: Logto leitet mit `error=unmet_authentication_requirements` weiter (hat Vorrang vor `max_age`-Fehlern).
+- **Erfüllt**: Da `prompt=none` keine UI zur Umsetzung der Präferenzreihenfolge zulässt, stellt Logto einen Autorisierungscode aus, wenn die Sitzung **eine beliebige** unterstützte Klasse in `acr_values` innerhalb von `max_age` erfüllt.
+- **Authentifizierte Sitzung, Anforderung nicht erfüllt oder veraltet**: Logto leitet mit `error=unmet_authentication_requirements` weiter (dies hat Vorrang vor `max_age`-Fehlern).
 - **Keine authentifizierte Sitzung**: Logto leitet mit `error=login_required` weiter.
 
-### Autorisierungs-URL- und SDK-Beispiele \{#authorization-url-and-sdk-examples}
+### Beispiele für Autorisierungs-URL und SDK \{#authorization-url-and-sdk-examples}
 
-Rohe Autorisierungsanfrage, die MFA innerhalb der letzten 5 Minuten (`300` Sekunden) für eine geschützte API-Ressource anfordert:
+Eine direkte Autorisierungsanfrage, die MFA innerhalb der letzten 5 Minuten (`300` Sekunden) für eine geschützte API-Ressource anfordert:
 
 ```http
 GET /oidc/auth?client_id=my-web-app
@@ -183,7 +185,7 @@ GET /oidc/auth?client_id=my-web-app
 Host: [tenant-id].logto.app
 ```
 
-Mit einem Logto JavaScript / TypeScript SDK (wie `@logto/browser`, `@logto/react`, `@logto/vue` oder `@logto/node`) übergibst du `acr_values` und `max_age` über `extraParams`. In Single-Page-Anwendungen, in denen der Benutzer bereits angemeldet ist, setze `clearTokens: false`, damit zwischengespeicherte Tokens erhalten bleiben, falls der Benutzer das Step-up abbricht oder mit einem OIDC-Fehler zurückkehrt:
+Übergib bei einem Logto-JavaScript- / TypeScript-SDK (z. B. `@logto/browser`, `@logto/react`, `@logto/vue` oder `@logto/node`) `acr_values` und `max_age` über `extraParams`. Setze in Single-Page-Anwendungen, bei denen der Benutzer bereits angemeldet ist, `clearTokens: false`, damit zwischengespeicherte Tokens erhalten bleiben, falls der Benutzer den Step-up abbricht oder mit einem OIDC-Fehler zurückkehrt:
 
 ```ts
 await signIn({
@@ -196,33 +198,33 @@ await signIn({
 });
 ```
 
-Auf der Callback-Route prüfe `error`, bevor du `handleSignInCallback()` aufrufst:
+Prüfe auf der Callback-Route `error`, bevor du `handleSignInCallback()` aufrufst:
 
 ```ts
 const params = new URLSearchParams(window.location.search);
 const error = params.get('error');
 
 if (error === 'unmet_authentication_requirements') {
-  // Benutzer kann die angeforderte ACR nicht erreichen (oder prompt=none hat eine Lücke erkannt).
-  // Optional mit einer schwächeren Klasse wie 'urn:logto:acr:1fa' wiederholen oder eine Erklärung anzeigen.
+  // Der Benutzer kann das angeforderte ACR nicht erreichen (oder prompt=none hat eine Lücke erkannt).
+  // Optional mit einer niedrigeren Klasse wie 'urn:logto:acr:1fa' erneut versuchen oder eine Erklärung anzeigen.
   return;
 }
 ```
 
 :::tip[Step-up für eine andere API-Ressource]
-Der Authentifizierungskontext gehört zur Logto-Sitzung, nicht zu einer einzelnen API-Ressource. Das Anfordern eines Step-ups mit einem `resource`-Indikator gibt erhöhte Tokens für diese Ressource aus (mit Zustimmung, falls deren Berechtigungen noch nicht gewährt wurden). Früher ausgestellte Tokens für andere API-Ressourcen bleiben unverändert; jeder Ressourcenserver bewertet `acr` und `auth_time` auf dem präsentierten Token.
+Der Authentifizierungskontext gehört zur Logto-Sitzung, nicht zu einer einzelnen API-Ressource. Wird ein Step-up mit einem `resource`-Indikator angefordert, werden erhöhte Tokens für diese Ressource ausgestellt (und die Zustimmung wird angefordert, falls ihre Scopes noch nicht gewährt wurden). Bereits ausgestellte Tokens für andere API-Ressourcen bleiben unverändert; jeder Ressourcenserver wertet `acr` und `auth_time` anhand des ihm vorgelegten Tokens aus.
 :::
 
 ## Challenge und Validierung auf einem geschützten Ressourcenserver \{#challenge-and-validate-on-a-protected-resource-server}
 
-Autorisierungsentscheidungen gehören in dein Backend oder auf den geschützten Ressourcenserver:
+Autorisierungsentscheidungen gehören in dein Backend oder auf deinen geschützten Ressourcenserver:
 
-- Validiere immer das **Zugangstoken** auf dem Ressourcenserver, niemals das ID-Token.
-- Browser-Anwendungen sollten Zugangstokens als opak behandeln. Deine Anwendung kann `acr` und `auth_time` aus dem ID-Token lesen, um den UI-Status vor dem Senden einer Anfrage zu koordinieren, darf sich aber niemals für die Sicherheit auf clientseitiges Decoding verlassen.
+- Validiere auf dem Ressourcenserver immer das **Zugangstoken**, niemals das ID-Token.
+- Browseranwendungen sollten Zugangstokens als opak behandeln. Deine Anwendung kann `acr` und `auth_time` aus ihrem ID-Token auslesen, um den UI-Status vor dem Senden einer Anfrage abzustimmen, darf sich zur Durchsetzung der Sicherheit aber niemals auf clientseitiges Dekodieren verlassen.
 
-### Eine RFC 9470 Challenge zurückgeben \{#return-an-rfc-9470-challenge}
+### Eine RFC-9470-Challenge zurückgeben \{#return-an-rfc-9470-challenge}
 
-Wenn ein Zugangstoken als Bearer-Token gültig ist (gültige Signatur, `iss`, `aud`, `exp` und `scope`), aber das erforderliche `acr` fehlt oder das `max_age`-Fenster überschritten ist, antworte mit `401 Unauthorized` und einem [RFC 9470](https://www.rfc-editor.org/rfc/rfc9470.html) `WWW-Authenticate`-Header:
+Wenn ein Zugangstoken als Bearer-Token gültig ist (gültige Signatur, `iss`, `aud`, `exp` und `scope`), aber das erforderliche `acr` fehlt oder das `max_age`-Zeitfenster überschritten ist, antworte mit `401 Unauthorized` und einem `WWW-Authenticate`-Header gemäß [RFC 9470](https://www.rfc-editor.org/rfc/rfc9470.html):
 
 ```http
 HTTP/1.1 401 Unauthorized
@@ -232,11 +234,11 @@ WWW-Authenticate: Bearer error="insufficient_user_authentication",
   max_age="300"
 ```
 
-Wenn deine Anwendung ein `401` mit `error="insufficient_user_authentication"` erhält, analysiere `acr_values` und `max_age` aus `WWW-Authenticate`, speichere die ausstehende Route oder Absicht des Benutzers lokal, löse `signIn()` mit diesen Parametern aus und wiederhole den API-Aufruf einmal mit dem neu ausgestellten Zugangstoken. Schütze dich vor Wiederholungsschleifen, indem du kein zweites Step-up startest, falls die wiederholte Anfrage nach dem Callback erneut ein `401` erhält.
+Wenn deine Anwendung `401` mit `error="insufficient_user_authentication"` erhält, analysiere `acr_values` und `max_age` aus `WWW-Authenticate`, speichere die ausstehende Route oder Absicht des Benutzers lokal, starte `signIn()` mit diesen Parametern und wiederhole den API-Aufruf einmal mit dem neu ausgestellten Zugangstoken. Verhindere Wiederholungsschleifen, indem du keinen zweiten Step-up startest, wenn die wiederholte Anfrage nach dem Callback erneut `401` erhält.
 
 ### JWT-Zugangstokens validieren \{#validate-jwt-access-tokens}
 
-Wenn ein API-Ressourcenindikator (`resource`) angefordert wird, gibt Logto ein signiertes JWT-Zugangstoken aus, das `acr`, `amr` und `auth_time` enthält:
+Wenn ein API-Ressourcenindikator (`resource`) angefordert wird, stellt Logto ein signiertes JWT-Zugangstoken aus, das `acr`, `amr` und `auth_time` enthält:
 
 ```json
 {
@@ -253,7 +255,7 @@ Wenn ein API-Ressourcenindikator (`resource`) angefordert wird, gibt Logto ein s
 }
 ```
 
-Nach [Validierung der Standard-JWT-Claims](/authorization/validate-access-tokens) (Signatur gegen JWKS, `iss`, `aud`, `exp` und `scope`), prüfe `acr` anhand der Erfüllungsrelation und vergleiche `auth_time` (niemals `iat`) mit deiner Policy:
+Nachdem du [Standard-JWT-Ansprüche validiert](/authorization/validate-access-tokens) hast (Signatur anhand von JWKS, `iss`, `aud`, `exp` und `scope`), prüfe `acr` anhand der Erfüllungsbeziehung und vergleiche `auth_time` (niemals `iat`) mit deiner Richtlinie:
 
 ```ts
 import { createRemoteJWKSet, jwtVerify } from 'jose';
@@ -307,9 +309,9 @@ export async function verifySensitiveRequest(
 }
 ```
 
-### Opake Zugangstokens per Introspektion validieren \{#validate-opaque-access-tokens-via-introspection}
+### Opake Zugangstokens per Introspection validieren \{#validate-opaque-access-tokens-via-introspection}
 
-Wenn keine API-`resource` angefordert wird, gibt Logto ein [opakes Zugangstoken](/concepts/opaque-token) aus. Validiere es, indem du den [RFC 7662](https://www.rfc-editor.org/rfc/rfc7662.html) Introspektions-Endpunkt (`POST /oidc/token/introspection`) mit Client-Authentifizierung aufrufst; Logto gibt `acr`, `amr` und `auth_time` auf oberster Ebene einer aktiven Antwort zurück:
+Wenn keine API-`resource` angefordert wird, stellt Logto ein [opakes Zugangstoken](/concepts/opaque-token) aus. Validiere es durch einen Aufruf des Introspection-Endpunkts gemäß [RFC 7662](https://www.rfc-editor.org/rfc/rfc7662.html) (`POST /oidc/token/introspection`) mit Client-Authentifizierung. Logto gibt `acr`, `amr` und `auth_time` auf oberster Ebene einer aktiven Antwort zurück:
 
 ```bash
 curl -X POST https://[tenant-id].logto.app/oidc/token/introspection \
@@ -319,7 +321,7 @@ curl -X POST https://[tenant-id].logto.app/oidc/token/introspection \
   --data-urlencode "token_type_hint=access_token"
 ```
 
-Beispiel-Introspektionsantwort:
+Beispiel für eine Introspection-Antwort:
 
 ```json
 {
@@ -337,47 +339,47 @@ Beispiel-Introspektionsantwort:
 }
 ```
 
-Prüfe zuerst `active === true` und wende dann dieselben `acrSatisfies`- und `auth_time`-Prüfungen wie oben an.
+Prüfe zuerst `active === true` und wende anschließend dieselben Prüfungen für `acrSatisfies` und `auth_time` wie oben an.
 
-### Reservierte Claims im Custom JWT \{#reserved-claims-in-custom-jwt}
+### Reservierte Ansprüche in Custom JWT \{#reserved-claims-in-custom-jwt}
 
-Bei Benutzer-Zugangstokens sind `acr`, `amr` und `auth_time` reserviert: Ein [Custom Access Token Script](/developers/custom-token-claims/create-script) kann sie nicht überschreiben oder hinzufügen, wenn Logto keinen Authentifizierungskontext ableitet.
+Bei Benutzerzugangstokens sind `acr`, `amr` und `auth_time` reserviert: Ein [Skript für benutzerdefinierte Zugangstokens](/developers/custom-token-claims/create-script) kann sie weder überschreiben noch hinzufügen, wenn Logto keinen Authentifizierungskontext ermittelt.
 
-## Erstfaktor etablieren und MFA registrieren \{#establishing-a-first-factor-and-enrolling-mfa}
+## Einen Erstfaktor einrichten und MFA registrieren \{#establishing-a-first-factor-and-enrolling-mfa}
 
-Ein Benutzer, der nach `urn:logto:acr:1fa` oder `urn:logto:acr:mfa` gefragt wird, verfügt möglicherweise noch nicht über die erforderlichen Anmeldedaten, um diese Klasse zu erreichen – zum Beispiel ein reiner Passwort-Benutzer ohne registrierte MFA oder ein reiner Social-Benutzer ohne Passwort, primären E-Mail-/SMS-Code oder MFA-Faktor. Logto erlaubt das Etablieren eines fehlenden Erstfaktors und das Registrieren von MFA **innerhalb derselben Anmelde- oder Step-up-Interaktion**, abgesichert durch strenge Frischebedingungen, sodass ein gestohlenes Sitzungscookie allein niemals etwas registrieren oder etablieren kann:
+Ein Benutzer, bei dem `urn:logto:acr:1fa` oder `urn:logto:acr:mfa` angefordert wird, verfügt möglicherweise noch nicht über die Anmeldedaten, die zum Erreichen dieser Klasse erforderlich sind – etwa ein Benutzer, der sich nur mit einem Passwort anmeldet und noch nie MFA registriert hat, oder ein Benutzer, der sich nur über Social Sign-in anmeldet und weder ein Passwort noch einen primären E-Mail- / Telefon-Verifizierungscode oder einen MFA-Faktor besitzt. Logto ermöglicht es, einen fehlenden Erstfaktor einzurichten und MFA **innerhalb derselben Anmelde- oder Step-up-Interaktion** zu registrieren. Dabei gelten strenge Bedingungen für die Aktualität, sodass ein gestohlenes Sitzungscookie allein niemals zum Registrieren oder Einrichten ausreicht:
 
-- **MFA-Faktor registrieren**: Wird nur angeboten, wenn der Benutzer keinen registrierten MFA-Faktor hat, der `urn:logto:acr:mfa` erreichen kann, und **nur nachdem ein von Logto verifizierbarer Erstfaktor (`1fa` oder `both`-Klasse) in der aktuellen Interaktion verifiziert oder etabliert wurde**.
-  - Weder das gespeicherte Sitzungs-`acr` noch ein Trusted-Device-Cookie erfüllen diese Bedingung. Ein angemeldeter Passwort-Benutzer ohne MFA muss zuerst sein Passwort im Step-up erneut eingeben und kann dann TOTP oder einen WebAuthn-Passkey binden (mit optionalen Backup-Codes neben TOTP oder WebAuthn; Backup-Codes können nicht allein registriert werden).
-- **Erstfaktor etablieren**: Wird nur angeboten, wenn dem Benutzer ein Erstfaktor fehlt, der die angestrebte Klasse erreichen kann (entweder hat er gar keine geeignete Methode, z. B. ein reiner Social-Benutzer bei `1fa`, oder nur einen `mfa`-Rollen-Faktor wie TOTP bei `mfa`), und **nur wenn die aktuelle Interaktion einen frischen Subjekt-Nachweis enthält**:
-  - Während des **Step-ups auf einer bestehenden Sitzung** beweist der Benutzer das Subjekt durch erneute Authentifizierung mit einem seiner **bereits verknüpften** Social- oder Enterprise-SSO-Connectors, die in der Sign-in Experience aktiviert sind. Wenn der Upstream-Callback auf einen anderen Benutzer oder ein nicht verknüpftes Konto verweist, lehnt Logto dies mit `403` ab – weder Registrierung noch Kontoverknüpfung sind erlaubt.
-  - Nach erfolgreichem Subjekt-Nachweis kann der Benutzer jede Erstfaktor-Methode etablieren, die der Tenant für die Anmeldung aktiviert: ein Passwort (wenn Passwort-Anmeldung aktiviert ist) oder eine verifizierte primäre E-Mail oder Telefonnummer (wenn für die Anmeldung mit aktivem E-Mail- oder SMS-Connector aktiviert). Zum Beispiel: Ein reiner Social-Benutzer, der sich mit Google erneut authentifiziert und ein Passwort setzt, schließt mit `acr="urn:logto:acr:1fa"` und `amr=["fed", "pwd"]` ab.
-  - Etablieren wird nie als Alternative angeboten, wenn der Benutzer bereits eine geeignete Methode zur Verifizierung hat.
+- **Einen MFA-Faktor registrieren**: Wird nur angeboten, wenn der Benutzer keinen registrierten MFA-Faktor besitzt, mit dem `urn:logto:acr:mfa` erreicht werden kann, und **erst, nachdem im aktuellen Ablauf ein von Logto verifizierbarer Erstfaktor (Klasse `1fa` oder `both`) verifiziert oder eingerichtet wurde**.
+  - Weder das gespeicherte `acr` der Sitzung noch ein Cookie für ein vertrauenswürdiges Gerät erfüllt diese Bedingung. Ein angemeldeter Benutzer mit Passwort, aber ohne MFA, muss beim Step-up zuerst sein Passwort erneut eingeben und kann anschließend TOTP oder einen WebAuthn-Passkey verknüpfen (zusätzlich können Backup-Codes zusammen mit TOTP oder WebAuthn eingerichtet werden; Backup-Codes können nicht allein registriert werden).
+- **Einen Erstfaktor einrichten**: Wird nur angeboten, wenn dem Benutzer ein Erstfaktor fehlt, mit dem die angestrebte Klasse erreicht werden kann (entweder verfügt er über gar keine geeignete Methode, wie ein Benutzer, der sich nur über Social Sign-in anmeldet und `1fa` anfordert, oder er hat nur einen Faktor der Rolle `mfa`, etwa TOTP, und fordert `mfa` an), und **nur, wenn die aktuelle Interaktion einen aktuellen Subjektnachweis enthält**:
+  - **Beim Step-up in einer bestehenden Sitzung** weist der Benutzer das Subjekt durch erneute Authentifizierung über einen seiner **bereits verknüpften** Social- oder Enterprise-SSO-Connectors nach, die in der Anmeldeerfahrung aktiviert sind. Wird im vorgelagerten Callback ein anderer Benutzer oder ein nicht verknüpftes Konto festgestellt, lehnt Logto die Anfrage mit `403` ab – weder eine Registrierung noch eine Kontoverknüpfung ist zulässig.
+  - Nach erfolgreichem Subjektnachweis kann der Benutzer eine beliebige vom Tenant für die Anmeldung aktivierte Erstfaktormethode einrichten: ein Passwort (wenn die Anmeldung mit Passwort aktiviert ist) oder eine verifizierte primäre E-Mail-Adresse oder Telefonnummer (wenn diese für die Anmeldung aktiviert ist und ein aktiver E-Mail- oder SMS-Connector vorhanden ist). Ein Benutzer, der sich nur über Social Sign-in anmeldet und sich nach erneuter Authentifizierung über Google ein Passwort einrichtet, schließt den Vorgang beispielsweise mit `acr="urn:logto:acr:1fa"` und `amr=["fed", "pwd"]` ab.
+  - Das Einrichten wird niemals als Alternative angeboten, wenn der Benutzer bereits über eine geeignete Methode zur Verifizierung verfügt.
 
-Logto zählt ein während einer Interaktion etabliertes und gebundenes Anmeldedatum oder einen MFA-Faktor genauso wie einen in dieser Interaktion verifizierten, sodass der Benutzer das Step-up sofort abschließt, ohne für den gerade eingerichteten Faktor erneut herausgefordert zu werden. Wenn ein Benutzer während eines reinen Step-ups ein neues Anmeldedatum oder einen Faktor etabliert, gibt Logto das Webhook-Ereignis `User.Data.Updated` aus. Wenn der Tenant nichts aktiviert hat, was der Benutzer verifizieren, etablieren oder registrieren kann (oder der Benutzer keinen verknüpften Social/SSO-Connector zum Subjekt-Nachweis hat), beendet Logto die Interaktion mit `error=unmet_authentication_requirements`.
+Logto wertet Anmeldedaten oder MFA-Faktoren, die während einer Interaktion eingerichtet und verknüpft wurden, genauso wie solche, die in dieser Interaktion verifiziert wurden. Dadurch kann der Benutzer den Step-up sofort abschließen, ohne den gerade eingerichteten Faktor ein zweites Mal verifizieren zu müssen. Wenn ein Benutzer während eines reinen Step-up neue Anmeldedaten oder einen neuen Faktor einrichtet, gibt Logto das Webhook-Ereignis `User.Data.Updated` aus. Wenn der Tenant keine Methode aktiviert hat, die der Benutzer verifizieren, einrichten oder registrieren kann (oder der Benutzer keinen verknüpften Social- / SSO-Connector zum Nachweis des Subjekts hat), beendet Logto die Interaktion mit `error=unmet_authentication_requirements`.
 
 ## Account API und Account Center \{#account-api-and-account-center}
 
-### Account API Autorisierungspolicy \{#account-api-authorization-policy}
+### Autorisierungsrichtlinie für die Account API \{#account-api-authorization-policy}
 
-Sensible [Account API](/end-user-flows/account-settings/by-account-api)-Operationen – wie das Aktualisieren von Passwort, primärer E-Mail, primärer Telefonnummer oder Benutzernamen, das Verknüpfen oder Entfernen von Social-Identitäten, das Verwalten von MFA-Faktoren und -Einstellungen, das Verwalten von persönlichen Zugriffstokens sowie das Anzeigen oder Widerrufen aktiver Sitzungen, App-Genehmigungen und vertrauenswürdiger Geräte – erfordern:
+Für sensible Vorgänge über die [Account API](/end-user-flows/account-settings/by-account-api) – etwa das Aktualisieren eines Passworts, einer primären E-Mail-Adresse, einer primären Telefonnummer oder eines Benutzernamens, das Verknüpfen oder Entfernen sozialer Identitäten, die Verwaltung von MFA-Faktoren und -Einstellungen sowie die Verwaltung persönlicher Zugangstokens oder das Anzeigen und Widerrufen aktiver Sitzungen, App-Freigaben und vertrauenswürdiger Geräte – ist Folgendes erforderlich:
 
-1. **First-Party-Anwendungszugriff**: Drittanbieter-OIDC-Anwendungen (`isThirdParty: true`) und Client ID Metadata Document (CIMD)-Clients können keine sensiblen Account API-Ressourcen ändern oder Account API Step-up-Challenges erhalten, auch nicht mit `urn:logto:acr:mfa`.
-2. **Kürzliche Identitätsverifizierung**, erfüllt durch **eines** der folgenden:
-   - **OIDC-Authentifizierungskontext**: Das opake Zugangstoken enthält ein `acr`, das `urn:logto:acr:1fa` (`urn:logto:acr:1fa` oder `urn:logto:acr:mfa`) erfüllt **und** `now - auth_time <= maximumAuthenticationAgeInSeconds` (streng aus `auth_time`, niemals `iat`, berechnet).
-   - **Verifizierungsnachweis (`logto-verification-id`)**: Für direkte Account API-Integrationen akzeptiert Logto weiterhin eine gültige, nicht abgelaufene 10-Minuten-Verifizierungsnachweis-ID im `logto-verification-id`-Request-Header, die über `POST /api/verifications/password` oder `POST /api/verifications/verification-code` + `/verify` erstellt wurde.
+1. **Zugriff durch eine Erstanbieteranwendung**: OIDC-Anwendungen von Drittanbietern (`isThirdParty: true`) und Clients mit Client ID Metadata Document (CIMD) dürfen keine sensiblen Ressourcen der Account API ändern und erhalten keine Step-up-Challenges der Account API, auch nicht mit `urn:logto:acr:mfa`.
+2. **Kürzlich erfolgte Identitätsverifizierung**, erfüllt durch **eine** der folgenden Möglichkeiten:
+   - **OIDC-Authentifizierungskontext**: Das opake Zugangstoken enthält ein `acr`, das `urn:logto:acr:1fa` erfüllt (`urn:logto:acr:1fa` oder `urn:logto:acr:mfa`), **und** `now - auth_time <= maximumAuthenticationAgeInSeconds` (wird ausschließlich anhand von `auth_time` ausgewertet, niemals anhand von `iat`).
+   - **Verifizierungsdatensatz (`logto-verification-id`)**: Bei direkten Integrationen der Account API akzeptiert Logto weiterhin eine gültige, nicht abgelaufene ID eines 10 Minuten gültigen Verifizierungsdatensatzes im Anfrage-Header `logto-verification-id`. Dieser wird über `POST /api/verifications/password` oder `POST /api/verifications/verification-code` + `/verify` erstellt.
 
-:::info[Konfiguration des Fensters für kürzliche Authentifizierung]
-Standardmäßig beträgt `maximumAuthenticationAgeInSeconds` **600 Sekunden (10 Minuten)**. Du kannst dies pro Tenant von **1 bis 120 Minuten (60–7.200 Sekunden)** konfigurieren unter <CloudLink to="/sign-in-experience/account-center">Konsole > Anmeldung & Konto > Account Center</CloudLink> unter **Kürzliche Authentifizierung** oder über die Management API (`PATCH /api/account-center` mit `maximumAuthenticationAgeInSeconds`).
+:::info[Das Zeitfenster für die kürzlich erfolgte Authentifizierung konfigurieren]
+Standardmäßig beträgt `maximumAuthenticationAgeInSeconds` **600 Sekunden (10 Minuten)**. Du kannst den Wert pro Tenant in <CloudLink to="/sign-in-experience/account-center">Console > Sign-in & account > Account center</CloudLink> unter **Recent authentication** auf **1 bis 120 Minuten (60–7.200 Sekunden)** einstellen oder über die Management API (`PATCH /api/account-center` mit `maximumAuthenticationAgeInSeconds`) konfigurieren.
 
-Mit OIDC-Authentifizierungskontext kann ein Benutzer, der sich gerade mit einer von Logto verifizierbaren Methode angemeldet oder registriert hat, innerhalb dieses Fensters sensible Account API-Operationen ohne separate Verifizierungsaufforderung durchführen. Beachte, dass über die Verification API erstellte `logto-verification-id`-Nachweise weiterhin ihre feste 10-Minuten-TTL aus Kompatibilitätsgründen behalten.
+Mit OIDC-Authentifizierungskontext kann ein Benutzer, der sich gerade mit einer von Logto verifizierbaren Methode angemeldet oder registriert hat, innerhalb dieses Zeitfensters sensible Vorgänge über die Account API ausführen, ohne dass eine separate Verifizierungsaufforderung erforderlich ist. Beachte, dass über die Verification API erstellte `logto-verification-id`-Datensätze aus Gründen der Abwärtskompatibilität weiterhin eine feste TTL von 10 Minuten haben.
 :::
 
-Die Account API bewahrt auch die Ausnahme für das Initialpasswort: Ein Benutzer, der derzeit kein Passwort, keine primäre E-Mail oder keine primäre Telefonnummer hat, kann ein Initialpasswort über `POST /api/my-account/password` ohne kürzliche Identitätsverifizierung setzen. Das Setzen eines Passworts über die Account API aktualisiert nicht das OIDC-Sitzungs-`acr` und autorisiert keine nachfolgenden sensiblen Operationen.
+Die Account API behält außerdem die Ausnahme für das erstmalige Festlegen eines Passworts bei: Ein Benutzer, der derzeit weder ein Passwort noch eine primäre E-Mail-Adresse oder primäre Telefonnummer besitzt, kann über `POST /api/my-account/password` ein erstes Passwort festlegen, ohne dass eine kürzlich erfolgte Identitätsverifizierung erforderlich ist. Das Festlegen eines Passworts über die Account API aktualisiert weder das `acr` der OIDC-Sitzung noch autorisiert es nachfolgende sensible Vorgänge.
 
-### Account API `WWW-Authenticate`-Challenge \{#account-api-www-authenticate-challenge}
+### `WWW-Authenticate`-Challenge der Account API \{#account-api-www-authenticate-challenge}
 
-Wenn eine First-Party-Account-API-Anfrage sowohl ein frisches `urn:logto:acr:1fa`-Zugangstoken als auch einen gültigen `logto-verification-id`-Header vermissen lässt, antwortet Logto mit `401 Unauthorized`, bewahrt den bestehenden JSON-Fehlerbody zur Kompatibilität und fügt den RFC 9470 `WWW-Authenticate`-Header mit dem konfigurierten `max_age` des Tenants hinzu:
+Wenn bei einer Anfrage an die Account API durch eine Erstanbieteranwendung sowohl ein aktuelles Zugangstoken mit `urn:logto:acr:1fa` als auch ein gültiger Header `logto-verification-id` fehlen, antwortet Logto mit `401 Unauthorized`. Dabei bleibt der vorhandene JSON-Fehlertext aus Gründen der Abwärtskompatibilität erhalten und wird um den RFC-9470-`WWW-Authenticate`-Header mit dem konfigurierten `max_age` des Tenants ergänzt:
 
 ```http
 HTTP/1.1 401 Unauthorized
@@ -392,19 +394,21 @@ Content-Type: application/json
 
 ### Vorgefertigtes Account Center \{#prebuilt-account-center}
 
-Das [vorgefertigte Account Center UI](/end-user-flows/account-settings/by-account-center-ui) (`/account/*`) verwendet ausschließlich OIDC-Step-up-Authentifizierung und erstellt niemals `logto-verification-id`-Berechtigungsnachweise:
+Die [vorgefertigte Account-Center-UI](/end-user-flows/account-settings/by-account-center-ui) (`/account/*`) verwendet ausschließlich OIDC-Step-up-Authentifizierung und erstellt niemals Berechtigungsdatensätze `logto-verification-id`:
 
-- Es prüft `acr` und `auth_time` auf seinem lokalen ID-Token, um Step-up proaktiv vor sensiblen Inline-Aktionen oder mehrstufigen Unterseiten zu starten, wenn die Anmeldung kein `urn:logto:acr:1fa` enthält oder veraltet ist, und behandelt auch RFC 9470 `401`-Challenges der Account API als Fallback.
-- Nach Abschluss des Step-ups ersetzt das Account Center sein Token-Set und setzt die ausstehende Aktion höchstens einmal fort.
+- Sie prüft `acr` und `auth_time` im lokalen ID-Token, um vor sensiblen Inline-Aktionen oder mehrstufigen Unterseiten proaktiv einen Step-up zu starten, wenn bei der Anmeldung `urn:logto:acr:1fa` fehlt oder veraltet ist. Außerdem verarbeitet sie RFC-9470-`401`-Challenges der Account API als Fallback.
+- Nach Abschluss des Step-up ersetzt Account Center den Tokensatz und setzt die ausstehende Aktion höchstens einmal fort.
 
-## Verwandte Ressourcen \{#related-resources}
+## Weiterführende Ressourcen \{#related-resources}
 
 <Url href="/end-user-flows/mfa">Multi-Faktor-Authentifizierung</Url>
 <Url href="/authorization/validate-access-tokens">
-  Wie du Zugangstokens in deinem API-Service oder Backend validierst
+  So validierst du Zugangstokens in deinem API-Dienst oder Backend
 </Url>
-<Url href="/concepts/opaque-token">Opaker Token und Introspektion</Url>
-<Url href="/end-user-flows/account-settings/by-account-api">Kontoeinstellungen per Account API</Url>
+<Url href="/concepts/opaque-token">Opakes Token und Introspection</Url>
+<Url href="/end-user-flows/account-settings/by-account-api">
+  Kontoeinstellungen über die Account API
+</Url>
 <Url href="/end-user-flows/account-settings/by-account-center-ui">
-  Kontoeinstellungen per vorgefertigtem Account Center UI
+  Kontoeinstellungen über die vorgefertigte Account-Center-UI
 </Url>
