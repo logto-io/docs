@@ -1,18 +1,18 @@
 ---
-description: 使用 acr_values 和 max_age 請求重新驗證或多重要素保證，發出 RFC 9470 挑戰，並驗證權杖中的 acr、amr 和 auth_time。
-sidebar_label: 驗證升級 (Step-up authentication)
+description: 使用 acr_values 和 max_age 要求重新驗證或多重要素驗證 (MFA) 保證等級、發出 RFC 9470 挑戰，並驗證權杖中的 acr、amr 和 auth_time。
+sidebar_label: 升級驗證
 sidebar_position: 3.5
 ---
 
-# 驗證升級 (Step-up authentication)
+# 升級驗證
 
-驗證升級 (Step-up authentication) 讓應用程式在執行敏感操作（如授權付款、檢視機密紀錄或修改帳戶安全設定）前，要求最近的使用者驗證或更高的驗證保證等級，而無需將使用者登出。
+升級驗證可讓應用程式在執行敏感操作前，要求使用者近期完成驗證或達到更高的驗證保證等級，例如授權付款、檢視機密記錄或修改帳戶安全設定，而不必將使用者登出。
 
-Logto 實作了基於標準的驗證升級，建構於 [OpenID Connect Core](https://openid.net/specs/openid-connect-core-1_0.html)、[RFC 9470（OAuth 2.0 Step Up Authentication Challenge Protocol）](https://www.rfc-editor.org/rfc/rfc9470.html) 及 [RFC 8176（Authentication Method Reference Values）](https://www.rfc-editor.org/rfc/rfc8176.html)：
+Logto 根據標準實作升級驗證，並以 [OpenID Connect Core](https://openid.net/specs/openid-connect-core-1_0.html)、[RFC 9470 (OAuth 2.0 Step Up Authentication Challenge Protocol)](https://www.rfc-editor.org/rfc/rfc9470.html) 和 [RFC 8176 (Authentication Method Reference Values)](https://www.rfc-editor.org/rfc/rfc8176.html) 為基礎：
 
-1. 受保護的資源伺服器以 `401 Unauthorized` 及帶有 `acr_values` 和 `max_age` 的 RFC 9470 `WWW-Authenticate` 標頭，對權杖不足發出挑戰。
-2. 你的應用程式以 `acr_values` 和 `max_age` 啟動授權碼流程 (Authorization Code Flow)。若已存在驗證會話，Logto 會鎖定已登入使用者，僅提示缺少的驗證步驟。
-3. Logto 將達成的驗證情境（`acr`、`amr` 和 `auth_time`）記錄於會話，並發送於 ID 權杖 (ID tokens)、JWT 存取權杖 (access tokens) 及不透明權杖 (opaque-token) 查詢回應中。
+1. 受保護的資源伺服器會以 `401 Unauthorized` 和包含 `acr_values` 與 `max_age` 的 RFC 9470 `WWW-Authenticate` 標頭，對驗證不足的權杖發出挑戰。
+2. 你的應用程式會使用 `acr_values` 和 `max_age` 啟動 Authorization Code Flow。如果已有驗證過的工作階段，Logto 會固定已登入的使用者，並只提示完成缺少的驗證。
+3. Logto 會在工作階段中記錄已達到的驗證脈絡（`acr`、`amr` 和 `auth_time`），並將其寫入 ID 權杖、JWT 存取權杖 (Access tokens) 和不透明權杖 (Opaque tokens) 的內省回應。
 
 ```mermaid
 sequenceDiagram
@@ -21,35 +21,37 @@ sequenceDiagram
   participant OP as Logto OIDC 提供者
   participant UX as Logto 使用體驗 (Experience)
 
-  App->>API: 以現有存取權杖請求敏感操作
+  App->>API: 使用目前的存取權杖 (Access token) 請求敏感操作
   API-->>App: 401 Unauthorized + WWW-Authenticate (acr_values, max_age)
   App->>OP: GET /oidc/auth (acr_values, max_age, PKCE, state)
-  OP->>OP: 評估會話 acr 與 auth_time
-  alt 會話於 max_age 內已滿足首個請求等級
-    OP-->>App: 以授權碼重導（無 UI）
-  else 需要驗證升級
-    OP->>UX: 以鎖定主體啟動驗證升級
+  OP->>OP: 評估工作階段的 acr 和 auth_time
+  alt 工作階段符合第一個請求的等級，且未超過 max_age
+    OP-->>App: 以授權碼重新導向（不顯示 UI）
+  else 需要升級驗證
+    OP->>UX: 使用固定的主體啟動升級驗證
     UX->>UX: 僅驗證缺少的因素
-    UX->>OP: 提交達成的 acr 與 amr
-    OP-->>App: 以授權碼重導
+    UX->>OP: 提交已達到的 acr 和 amr
+    OP-->>App: 以授權碼重新導向
   end
-  App->>OP: POST /oidc/token（交換授權碼）
-  OP-->>App: ID 權杖 + 存取權杖（acr, amr, auth_time）
-  App->>API: 以提升後的存取權杖重試敏感操作
+  App->>OP: POST /oidc/token (交換授權碼)
+  OP-->>App: ID 權杖 + 存取權杖 (Access token) (acr, amr, auth_time)
+  App->>API: 使用已提升驗證等級的存取權杖 (Access token) 重試敏感操作
   API-->>App: 200 OK
 ```
 
-## 驗證情境模型 (Authentication context model) \{#authentication-context-model}
+當你的後端需要使用者存取權杖，以證明使用者近期完成驗證或達到更高的保證等級時，請使用 OIDC 升級驗證。如果你的應用程式需要在自己的 UI 中，針對特定操作收集並驗證已註冊的驗證器應用程式代碼，請參閱[在應用程式中驗證 TOTP 代碼](/end-user-flows/mfa/authenticator-app-otp#verify-a-totp-code-in-your-application)。此檢查會驗證代碼，但不會變更使用者的 OIDC 驗證脈絡。
 
-每次透過 Logto 使用體驗 (Experience) 完成的登入、註冊與驗證升級，無論應用程式是否請求 `acr_values`，都會在 OIDC 會話上記錄三個標準宣告 (claims)：
+## 驗證脈絡模型 \{#authentication-context-model}
 
-| Claim       | Type       | 說明                                                                                    |
-| ----------- | ---------- | --------------------------------------------------------------------------------------- |
-| `acr`       | `string`   | 驗證情境類別參考（Authentication Context Class Reference）—達成的保證等級。若無則省略。 |
-| `amr`       | `string[]` | 驗證方法參考（Authentication Methods References）—本次互動中使用的驗證方法。            |
-| `auth_time` | `number`   | 終端使用者驗證完成時的 Unix 時間戳（秒）。                                              |
+透過 Logto 使用體驗完成的每次登入、註冊和升級驗證，都會在 OIDC 工作階段中記錄三個標準宣告，無論應用程式是否要求 `acr_values`：
 
-Logto 於 OIDC 探索 (`/.well-known/openid-configuration` 與 `/.well-known/oauth-authorization-server`) 公告這些能力：
+| 宣告 (Claim) | 類型       | 說明                                                                                   |
+| ------------ | ---------- | -------------------------------------------------------------------------------------- |
+| `acr`        | `string`   | Authentication Context Class Reference，代表已達到的保證等級。未達到任何等級時會省略。 |
+| `amr`        | `string[]` | Authentication Methods References，代表此次互動使用的驗證方法。                        |
+| `auth_time`  | `number`   | 終端使用者完成驗證時的 Epoch 時間戳記（以秒為單位）。                                  |
+
+Logto 會在 OIDC Discovery（`/.well-known/openid-configuration` 和 `/.well-known/oauth-authorization-server`）中宣告這些功能：
 
 ```json
 {
@@ -58,115 +60,115 @@ Logto 於 OIDC 探索 (`/.well-known/openid-configuration` 與 `/.well-known/oau
 }
 ```
 
-在 ID 權杖中，`acr`、`amr` 與 `auth_time` 只要會話上存在，便會包含於標準 `openid` 權限範圍 (scope) 下。於使用者存取權杖中，Logto 會將它們從授權碼、裝置碼或重新整理權杖複製到 JWT 載荷與不透明權杖查詢回應。重新整理權杖 (refresh token) 輪替會保留原始的 `acr`、`amr` 與 `auth_time`——重新整理權杖不會更新 `auth_time`。其他授權類型（如 client credentials 與 token exchange）不會發出驗證情境宣告。
+只要工作階段中有 `acr`、`amr` 和 `auth_time`，這些資訊就會在 ID 權杖中一併包含於標準 `openid` 權限範圍 (Scope)。在使用者存取權杖 (Access tokens) 中，Logto 會將這些資訊從授權碼、裝置碼或重新整理權杖 (Refresh token) 複製到 JWT 內容和不透明權杖 (Opaque tokens) 內省回應中。重新整理權杖輪替會保留原有的 `acr`、`amr` 和 `auth_time`，重新整理權杖永遠不會更新 `auth_time`。其他授權類型（例如用戶端憑證和權杖交換）不會發出驗證脈絡宣告。
 
 ### 支援的 ACR 值 \{#supported-acr-values}
 
-Logto 定義兩個驗證情境類別參考（`acr`）值：
+Logto 定義兩個 Authentication Context Class Reference（`acr`）值：
 
-| ACR 值              | 意義                                                                                                                          | 滿足條件                                 |
-| ------------------- | ----------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------- |
-| `urn:logto:acr:1fa` | 至少一個 Logto 直接驗證或建立的因素：密碼、主要電子郵件或電話驗證碼、魔術連結（登入時的一次性權杖）、或已註冊的 MFA 因素。    | `urn:logto:acr:1fa`                      |
-| `urn:logto:acr:mfa` | 一個 Logto 可驗證的第一因素（`1fa` 角色）證明，結合來自**不同**因素的 `mfa` 角色證明，或單獨的使用者驗證 WebAuthn / passkey。 | `urn:logto:acr:mfa`, `urn:logto:acr:1fa` |
+| ACR 值              | 意義                                                                                                                                       | 符合                                     |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------- |
+| `urn:logto:acr:1fa` | 至少有一個由 Logto 直接驗證或在互動中建立的因素：密碼、主要電子郵件或電話驗證碼、神奇連結（登入時使用的一次性權杖），或已註冊的 MFA 因素。 | `urn:logto:acr:1fa`                      |
+| `urn:logto:acr:mfa` | 可由 Logto 驗證的第一因素（`1fa` 角色）證明，加上來自**不同**因素的 `mfa` 角色證明；或單獨使用經使用者驗證的 WebAuthn / 通行密鑰斷言。     | `urn:logto:acr:mfa`、`urn:logto:acr:1fa` |
 
-滿足關係為 `urn:logto:acr:mfa` → `urn:logto:acr:1fa`：任何持有 `urn:logto:acr:mfa` 的會話或權杖也滿足 `urn:logto:acr:1fa` 的需求。不支援標準的 `phr` 與 `phrh` ACR 值；WebAuthn 與 passkey 驗證需使用者驗證，並對應至 `urn:logto:acr:mfa`。
+符合關係為 `urn:logto:acr:mfa` → `urn:logto:acr:1fa`：任何持有 `urn:logto:acr:mfa` 的工作階段或權杖，也符合 `urn:logto:acr:1fa` 的要求。不支援標準的 `phr` 和 `phrh` ACR 值；WebAuthn 和通行密鑰驗證儀式須經使用者驗證，並對應至 `urn:logto:acr:mfa`。
 
-推導 `urn:logto:acr:mfa` 時，Logto 依每個驗證方法可扮演的角色分類：
+推導 `urn:logto:acr:mfa` 時，Logto 會依據各個可驗證方法可擔任的配對角色分類：
 
-- **第一因素（`1fa` 角色）**：密碼、主要電子郵件驗證碼、主要電話驗證碼、一次性權杖（僅登入）。
-- **第二因素（`mfa` 角色）**：驗證器 App OTP（TOTP）、備用碼、MFA 電子郵件驗證碼、MFA 電話驗證碼。若僅驗證 `mfa` 角色因素而無 Logto 可驗證的第一因素（如社交登入 + TOTP），僅達成 `urn:logto:acr:1fa`，非 `urn:logto:acr:mfa`。
-- **自足（`both` 角色）**：passkey 登入與 WebAuthn MFA（含使用者驗證）一次性滿足兩角色，僅達成 `urn:logto:acr:mfa`。
-- **不同因素規則**：`urn:logto:acr:mfa` 需兩個**不同**因素。兩個第一因素（如註冊時的電子郵件驗證碼 + 密碼）、兩個 `mfa` 角色因素（如 TOTP + 備用碼）、或同一通道的兩個證明（如主要電子郵件碼 + MFA 電子郵件碼）僅算一個因素或角色，僅達成 `urn:logto:acr:1fa`。
-- **受信任裝置與自適應 MFA**：[受信任裝置](/end-user-flows/mfa/trusted-devices) 滿足與自適應 MFA 跳過不計入本次互動，不影響 `acr`（如密碼登入跳過 MFA 僅得 `acr="urn:logto:acr:1fa"` 與 `amr=["pwd"]`）。
+- **第一因素（`1fa`）角色**：密碼、主要電子郵件驗證碼、主要電話驗證碼，以及一次性權杖（僅限登入）。
+- **第二因素（`mfa`）角色**：驗證器應用程式 OTP（TOTP）、備用代碼、MFA 電子郵件驗證碼，以及 MFA 電話驗證碼。如果驗證 `mfa` 角色因素時沒有可由 Logto 驗證的第一因素（例如社交登入 + TOTP），則會達到 `urn:logto:acr:1fa`，而非 `urn:logto:acr:mfa`。
+- **自足（`both`）角色**：通行密鑰登入和經使用者驗證的 WebAuthn MFA，在同一次驗證儀式中即可滿足兩個角色，單獨便能達到 `urn:logto:acr:mfa`。
+- **不同因素規則**：`urn:logto:acr:mfa` 需要兩個**不同**因素。兩個第一因素（例如註冊時的電子郵件驗證碼 + 密碼）、兩個 `mfa` 角色因素（例如 TOTP + 備用代碼），或來自相同底層管道的兩種證明（例如主要電子郵件驗證碼 + MFA 電子郵件驗證碼），都只會計為單一因素或角色，並達到 `urn:logto:acr:1fa`。
+- **受信任裝置和自適應 MFA**：[受信任裝置](/end-user-flows/mfa/trusted-devices)的符合條件和自適應 MFA 略過，都不會證明目前互動中的任何事項，也不會影響 `acr`（使用受信任裝置略過 MFA 的密碼登入，會產生 `acr="urn:logto:acr:1fa"` 和 `amr=["pwd"]`）。
 
-註冊時也依同樣規則記錄驗證情境，因建立帳號時寫入的憑證即證明該帳號。例如，使用者名稱與密碼註冊會得 `acr="urn:logto:acr:1fa"` 與 `amr=["pwd"]`。
+註冊也會依照相同規則記錄驗證脈絡，因為建立帳戶時設定的憑證可證明該帳戶。例如，使用者名稱和密碼註冊會產生 `acr="urn:logto:acr:1fa"` 和 `amr=["pwd"]`。
 
-### AMR 對應表 \{#amr-mapping}
+### AMR 對應 \{#amr-mapping}
 
-Logto 以 [RFC 8176](https://www.rfc-editor.org/rfc/rfc8176.html) 的值填入 `amr`，並加上 `fed` 代表聯邦驗證：
+Logto 會在 `amr` 中填入 [RFC 8176](https://www.rfc-editor.org/rfc/rfc8176.html) 的值，以及代表聯合驗證的 `fed`：
 
-| Logto 驗證方法                                                 | `amr` 值             | 是否貢獻於 `acr`  |
-| -------------------------------------------------------------- | -------------------- | ----------------- |
-| 密碼（驗證通過，或註冊/驗證升級時新設）                        | `pwd`                | 是（`1fa` 角色）  |
-| 主要電子郵件驗證碼                                             | `otp`                | 是（`1fa` 角色）  |
-| 主要電話驗證碼                                                 | `sms`                | 是（`1fa` 角色）  |
-| 一次性權杖 / 魔術連結（僅登入，驗證升級不可用）                | `otp`                | 是（`1fa` 角色）  |
-| 驗證器 App OTP（TOTP，驗證通過或新綁定）                       | `otp`                | 是（`mfa` 角色）  |
-| MFA 電子郵件驗證碼                                             | `otp`                | 是（`mfa` 角色）  |
-| MFA 電話驗證碼                                                 | `sms`                | 是（`mfa` 角色）  |
-| 備用碼                                                         | `otp`                | 是（`mfa` 角色）  |
-| WebAuthn MFA 或 passkey 登入（含使用者驗證，驗證通過或新綁定） | `pop`, `user`, `mfa` | 是（`both` 角色） |
-| 社交登入或企業級單一登入 (Enterprise SSO)                      | `fed`                | 否                |
-| 任何達成 `urn:logto:acr:mfa` 的互動                            | 附加 `mfa`           | —                 |
+| Logto 驗證方法                                               | `amr` 值             | 是否影響 `acr`    |
+| ------------------------------------------------------------ | -------------------- | ----------------- |
+| 密碼（已驗證，或在註冊或升級驗證期間新設定）                 | `pwd`                | 是（`1fa` 角色）  |
+| 主要電子郵件驗證碼                                           | `otp`                | 是（`1fa` 角色）  |
+| 主要電話驗證碼                                               | `sms`                | 是（`1fa` 角色）  |
+| 一次性權杖 / 神奇連結（僅限登入；升級驗證時不可用）          | `otp`                | 是（`1fa` 角色）  |
+| 驗證器應用程式 OTP（TOTP，已驗證或新綁定）                   | `otp`                | 是（`mfa` 角色）  |
+| MFA 電子郵件驗證碼                                           | `otp`                | 是（`mfa` 角色）  |
+| MFA 電話驗證碼                                               | `sms`                | 是（`mfa` 角色）  |
+| 備用代碼                                                     | `otp`                | 是（`mfa` 角色）  |
+| 經使用者驗證的 WebAuthn MFA 或通行密鑰登入（已驗證或新綁定） | `pop`, `user`, `mfa` | 是（`both` 角色） |
+| 社交登入或企業級單一登入 (SSO)                               | `fed`                | 否                |
+| 任何已達到 `urn:logto:acr:mfa` 的互動                        | 附加 `mfa`           | —                 |
 
-#### 聯邦驗證（`fed`）\{#federated-authentication-fed}
+#### 聯合驗證（`fed`）\{#federated-authentication-fed}
 
-Logto 發出 `fed` 代表使用者透過上游社交或企業級單一登入 (SSO) 驗證，Logto 無法直接驗證其方法。
+Logto 會發出 `fed`，表示使用者透過上游社交或企業級單一登入 (SSO) 斷言完成驗證，而 Logto 無法直接驗證該斷言所使用的方法。
 
-- 純社交或企業級單一登入 (SSO) 登入或註冊會記錄 `amr=["fed"]` 與新的 `auth_time`，**不含 `acr` 宣告**。
-- `fed` 不是第一因素，重複上游登入不會提升 `acr`。社交登入後完成一個 Logto 可驗證因素（如 TOTP）會得 `acr="urn:logto:acr:1fa"` 與 `amr=["fed", "otp"]`。
-- `auth_time` 本身不具保證——務必同時檢查 `acr` 與 `auth_time`。
-- 上游驗證提供者資訊會顯示於 `identities` 與 `sso_identities` 宣告，而非編碼於 `amr`。
+- 純社交或企業級單一登入 (SSO) 登入或註冊會記錄 `amr=["fed"]` 和新的 `auth_time`，但**不會有 `acr` 宣告**。
+- `fed` 不是第一因素，重複上游登入也不會提高 `acr`。社交登入後完成一項可由 Logto 驗證的因素（例如 TOTP），會產生 `acr="urn:logto:acr:1fa"` 和 `amr=["fed", "otp"]`。
+- `auth_time` 本身不代表任何保證等級，務必同時檢查 `acr` 和 `auth_time`。
+- 使用者由哪個上游提供者驗證，會透過 `identities` 和 `sso_identities` 宣告呈現，而非編碼在 `amr` 中。
 
-### 驗證升級如何更新會話與權杖宣告 \{#how-step-up-updates-session-and-token-claims}
+### 升級驗證如何更新工作階段和權杖宣告 \{#how-step-up-updates-session-and-token-claims}
 
-當帶有 `acr_values` 的授權請求進入現有 OIDC 會話且需互動時，使用體驗 (Experience) 進入**驗證升級模式**：
+當帶有 `acr_values` 的授權請求在既有 OIDC 工作階段中到達，且需要使用者互動時，Experience 會進入**升級驗證模式**：
 
-- **主體鎖定與累積 ACR**：Logto 鎖定當前會話的 `sub`（不可切換帳號、輸入識別碼或註冊），僅要求缺少的保證。明確的會話方法會將其角色帶入驗證升級：
-  - 以 `pwd` 或 `sms` 驗證的會話已提供 `1fa`，升級至 `urn:logto:acr:mfa` 僅提示已註冊的 MFA 因素（即使 `max_age=0` 或 `prompt=login` 強制重新驗證）。
-  - 社交或企業級單一登入 (SSO) 會話（`amr=["fed"]`）不提供 `1fa`，需先證明（或建立）第一因素再進行 MFA，或驗證 WebAuthn passkey。
-- **`amr` 與 `auth_time` 僅反映本次互動**：密碼會話於驗證升級時驗證 TOTP，會產生 `acr="urn:logto:acr:mfa"`、`amr=["otp", "mfa"]` 與新的 `auth_time`。**Relying party 必須從 `acr` 讀取保證，不可僅從 `amr` 判斷第一因素。**
-- **會話取代而非合併**：驗證升級完成後，會話的 `acr`、`amr` 與 `auth_time` 會被新互動達成的情境取代。例如，密碼重新驗證以達成 `urn:logto:acr:1fa`，會將會話設為 `acr="urn:logto:acr:1fa"` 與 `amr=["pwd"]`。先前發出的權杖仍保留當時的宣告。
-- **政策覆寫與副作用**：請求 `urn:logto:acr:1fa` 僅需一個合格的有效驗證，不會重跑租戶的登入 MFA 政策。請求 `urn:logto:acr:mfa` 會忽略受信任裝置、使用者 `skipMfaOnSignIn` 偏好與自適應 MFA 非觸發結果。純驗證升級不會執行登入副作用（如 `PostSignIn` webhook 或 action）。
+- **固定主體並累積 ACR**：Logto 會固定目前工作階段的 `sub`（不允許切換帳戶、輸入識別碼或註冊），並只要求補足缺少的保證等級。明確的工作階段方法會將其配對角色帶入升級驗證：
+  - 使用 `pwd` 或 `sms` 驗證的工作階段已提供 `1fa` 貢獻，因此升級至 `urn:logto:acr:mfa` 時，**只會**提示使用者提供已註冊的 MFA 因素（即使 `max_age=0` 或 `prompt=login` 強制重新驗證也一樣）。
+  - 社交或企業級單一登入 (SSO) 工作階段（`amr=["fed"]`）不會提供 `1fa` 貢獻，因此要達到 `urn:logto:acr:mfa`，必須先證明（或建立）第一因素再進行 MFA，或驗證 WebAuthn 通行密鑰。
+- **`amr` 和 `auth_time` 僅反映目前互動**：在密碼工作階段中，升級驗證期間驗證 TOTP 會產生 `acr="urn:logto:acr:mfa"`、`amr=["otp", "mfa"]` 和新的 `auth_time`。**依賴方必須從 `acr` 讀取保證等級，不得從 `amr` 尋找第一因素。**
+- **取代工作階段，而非合併**：升級驗證完成後，工作階段的 `acr`、`amr` 和 `auth_time` 會替換為新互動所達到的脈絡。例如，為 `urn:logto:acr:1fa` 重新驗證密碼，會將工作階段設為 `acr="urn:logto:acr:1fa"` 和 `amr=["pwd"]`。先前發出的權杖會保留簽發時記錄的宣告。
+- **政策覆寫和副作用**：要求 `urn:logto:acr:1fa` 時，只需一項符合條件的有效驗證，不會重新執行租戶的登入 MFA 政策。要求 `urn:logto:acr:mfa` 時，則會忽略受信任裝置符合條件、使用者的 `skipMfaOnSignIn` 偏好設定，以及自適應 MFA 未觸發的結果。純升級驗證不會執行登入副作用，例如 `PostSignIn` Webhook 或動作。
 
-若請求 `acr_values` 時不存在已驗證 OIDC 會話，Logto 會執行一般登入或註冊流程，並於發出授權碼前強制完成所需 ACR。
+如果要求 `acr_values` 時沒有已驗證的 OIDC 工作階段，Logto 會執行一般登入或註冊流程，並在發出授權碼前，將達到要求的 ACR 設為完成條件。
 
-## 請求驗證升級 \{#request-step-up-authentication}
+## 要求升級驗證 \{#request-step-up-authentication}
 
-於授權碼流程 (Authorization Code Flow) 請求 `/oidc/auth` 時帶上 `acr_values` 與 `max_age`。
+在 Authorization Code Flow 對 `/oidc/auth` 的請求中傳入 `acr_values` 和 `max_age`。
 
-### `acr_values` 的有序列表語意 \{#ordered-list-semantics-of-acr-values}
+### `acr_values` 的有序清單語意 \{#ordered-list-semantics-of-acr-values}
 
-`acr_values` 是以空格分隔的可接受 ACR 值清單，**依呼叫方偏好順序排列**（如 `urn:logto:acr:mfa urn:logto:acr:1fa`）。Logto 會忽略不識別的值；若**所有**請求值皆不支援（如 `acr_values=phr`），Logto 會在任何 UI 前立即失敗，並以 `error=unmet_authentication_requirements` 重導至 `redirect_uri`。
+`acr_values` 是以空格分隔的可接受 ACR 值清單，並依照**呼叫者偏好順序**排列（例如 `urn:logto:acr:mfa urn:logto:acr:1fa`）。Logto 會忽略無法辨識的值；如果要求的值**都**不受支援（例如 `acr_values=phr`），Logto 會在顯示任何 UI 前立即失敗，並將 `error=unmet_authentication_requirements` 傳回 `redirect_uri`。
 
-當至少有一個支援的等級被請求時：
+要求至少一個支援的等級時：
 
-1. **首個等級已滿足**：若已驗證會話滿足 `acr_values` 中**首個**支援等級，且符合 `max_age`，且未請求 `prompt=login`，Logto 會立即發出授權碼，無需 UI。
-2. **僅後面等級滿足**：若會話僅滿足後面列出的等級而非首個（如 `acr_values="urn:logto:acr:mfa urn:logto:acr:1fa"` 但會話為 `1fa`），Logto 仍會啟動驗證升級互動以追求前面等級（`urn:logto:acr:mfa`）。
-   - 若使用者可達成 `urn:logto:acr:mfa`（驗證已註冊 MFA 因素或註冊一個），Experience 會提示。
-   - 若 `urn:logto:acr:mfa` 無法達成（如使用者無已註冊 MFA 因素且租戶未啟用可註冊 TOTP 或 WebAuthn），Logto 會退回至下一可達等級（`urn:logto:acr:1fa`）。若會話已滿足該等級且未強制重新驗證，Logto 會直接完成且保留原始 `auth_time`。
-3. **嚴格失敗（`unmet_authentication_requirements`）**：Logto 絕不會發出低於互動追求等級的權杖。僅當**所有**列出的等級皆無法達成時，Logto 會以 `error=unmet_authentication_requirements` 重導至 `redirect_uri`。
+1. **已符合第一個等級**：如果已驗證的工作階段符合 `acr_values` 中的**第一個**支援等級、符合 `max_age`，而且未要求 `prompt=login`，Logto 會立即發出授權碼，不顯示 UI。
+2. **只符合後續等級**：如果工作階段符合清單中的後續等級，但不符合第一個等級，例如在 `1fa` 工作階段中要求 `acr_values="urn:logto:acr:mfa urn:logto:acr:1fa"`，Logto 仍會啟動升級驗證互動，以取得較前面的等級（`urn:logto:acr:mfa`）。
+   - 如果使用者可以達到 `urn:logto:acr:mfa`（透過驗證已註冊的 MFA 因素或註冊新因素），Experience 會提示使用者完成驗證。
+   - 如果無法達到 `urn:logto:acr:mfa`（例如使用者沒有已註冊的 MFA 因素，且租戶未啟用可註冊的 TOTP 或 WebAuthn 因素），Logto 會退回到下一個可達到的等級（`urn:logto:acr:1fa`）。如果工作階段已符合該後備等級，且未強制重新驗證，Logto 會不顯示 UI 直接完成，並保留工作階段原有的 `auth_time`。
+3. **使用 `unmet_authentication_requirements` 嚴格失敗**：Logto 絕不會發出 ACR 低於互動目標等級的權杖。只有在清單中的**所有**等級都無法達到時，Logto 才會將 `error=unmet_authentication_requirements` 傳回 `redirect_uri`。
 
-### 嚴格請求 vs. 較弱等級重試模式 \{#strict-requests-vs-the-retry-with-weaker-class-pattern}
+### 嚴格要求與以較低等級重試的模式 \{#strict-requests-vs-the-retry-with-weaker-class-pattern}
 
-依你的應用程式如何處理無法通過 MFA 的使用者，選擇以下兩種模式之一：
+根據應用程式如何處理無法符合 MFA 的使用者，選擇以下其中一種模式：
 
-- **嚴格要求特定等級，然後於應用程式內重試或分支**：僅請求 `acr_values=urn:logto:acr:mfa`。Logto 保證僅會發出 `mfa` 權杖或 `error=unmet_authentication_requirements` 重導。遇到 `unmet_authentication_requirements` 時，你的 callback handler 可決定是否以 `acr_values=urn:logto:acr:1fa` 重試授權、阻擋操作或導向審核流程。
-- **於單一請求中宣告有序備援**：請求 `acr_values="urn:logto:acr:mfa urn:logto:acr:1fa"`。Logto 會在可達時追求 `mfa`，僅於該使用者與租戶無法達成時自動退回 `1fa`。請於取得的存取權杖上檢查 `acr` 以確認達成等級。
+- **嚴格要求特定等級，再於應用程式中重試或分流**：只要求 `acr_values=urn:logto:acr:mfa`。Logto 保證結果會是 `mfa` 權杖，或重新導向並帶有 `error=unmet_authentication_requirements`。收到 `unmet_authentication_requirements` 時，回呼處理程式可以明確決定是否以 `acr_values=urn:logto:acr:1fa` 重試授權、封鎖操作，或將請求導向核准流程。
+- **在單一請求中宣告有序後備等級**：要求 `acr_values="urn:logto:acr:mfa urn:logto:acr:1fa"`。只要能達到 `mfa`，Logto 就會優先要求 `mfa`；只有在該使用者和租戶無法達到 `mfa` 時，才會自動退回 `1fa`。請檢查回傳的存取權杖 (Access token) 中的 `acr`，確認實際達到的等級。
 
 :::note
-放棄驗證升級畫面不會觸發備援或通知你的應用程式——沒有取消端點，放棄的互動僅會過期或被下一個授權請求取代。請於應用程式內自行維護待處理動作狀態，若使用者未完成 callback 而返回，請清除該狀態。
+離開升級驗證畫面不會觸發後備處理，也不會通知你的應用程式。沒有取消端點，放棄的互動只會逾時或被下一個授權請求取代。請在應用程式中保留待處理操作的狀態，並在使用者返回但未完成回呼時清除該狀態。
 :::
 
-### 結合 `max_age` 與 `acr_values` \{#combining-max-age-and-acr-values}
+### 結合 `max_age` 和 `acr_values` \{#combining-max-age-and-acr-values}
 
-`max_age` 指定自使用者上次主動驗證（`auth_time`）以來允許的最長秒數：
+`max_age` 指定自使用者上次主動驗證（`auth_time`）以來可接受的最長時間，單位為秒：
 
-- `max_age` 檢查 `auth_time`，**非**權杖 `exp`。重新整理權杖不會重設 `auth_time`。
-- `max_age=0`（或 `prompt=login`）即使會話已持有所需 `acr`，也會強制重新互動驗證。
-- 僅有 `max_age` 而**無** `acr_values` 會進入一般 `/sign-in` 流程，且不強制保證等級——使用者可用社交登入重新驗證，僅刷新 `auth_time` 而無 `acr`。若操作同時需新鮮度與 Logto 驗證保證，務必同時傳送 **`acr_values` 與 `max_age`**。
+- `max_age` 會檢查 `auth_time`，**而非**權杖的 `exp`。重新整理權杖永遠不會重設 `auth_time`。
+- 即使工作階段已具有所要求的 `acr`，`max_age=0`（或 `prompt=login`）仍會強制進行新的互動式驗證。
+- 不帶 `acr_values` 的 `max_age` 會進入一般 `/sign-in` 流程，且不會要求任何保證等級。使用者可以透過社交登入重新驗證並更新 `auth_time`，但不會有 `acr`。如果操作同時要求近期驗證和由 Logto 驗證的保證等級，務必同時傳送 **`acr_values` 和 `max_age`**。
 
-### 使用 `prompt=none` 進行靜默差距偵測 \{#silent-gap-detection-with-prompt-none}
+### 使用 `prompt=none` 靜默偵測缺口 \{#silent-gap-detection-with-prompt-none}
 
-若要在不顯示任何 UI 或提供註冊的情況下，檢查使用者當前 Logto 會話是否已滿足保證與新鮮度需求，請結合 `prompt=none` 與 `acr_values`（及選用 `max_age`）：
+若要檢查使用者目前的 Logto 工作階段是否已符合驗證保證等級和有效期限要求，且不顯示任何 UI 或提供註冊選項，請將 `prompt=none` 與 `acr_values`（以及可選的 `max_age`）一併使用：
 
-- **已滿足**：因 `prompt=none` 不允許 UI 追求偏好順序，若會話於 `max_age` 內滿足 `acr_values` 中**任一**支援等級，Logto 會發出授權碼。
-- **已驗證會話但需求未滿足或過期**：Logto 以 `error=unmet_authentication_requirements` 重導（優先於 `max_age` 錯誤）。
-- **無已驗證會話**：Logto 以 `error=login_required` 重導。
+- **已符合**：由於 `prompt=none` 不允許顯示 UI 以追求偏好順序，只要工作階段在 `max_age` 範圍內符合 `acr_values` 中的**任何**支援等級，Logto 就會發出授權碼。
+- **工作階段已驗證，但不符合要求或已過期**：Logto 會以 `error=unmet_authentication_requirements` 重新導向（優先於 `max_age` 錯誤）。
+- **沒有已驗證的工作階段**：Logto 會以 `error=login_required` 重新導向。
 
-### 授權 URL 與 SDK 範例 \{#authorization-url-and-sdk-examples}
+### 授權 URL 和 SDK 範例 \{#authorization-url-and-sdk-examples}
 
-請求過去 5 分鐘（`300` 秒）內 MFA 的原始授權請求範例，針對受保護 API 資源：
+以下是原始授權請求範例，要求在最近 5 分鐘（`300` 秒）內完成 MFA，以存取受保護的 API 資源：
 
 ```http
 GET /oidc/auth?client_id=my-web-app
@@ -183,7 +185,7 @@ GET /oidc/auth?client_id=my-web-app
 Host: [tenant-id].logto.app
 ```
 
-於 Logto JavaScript / TypeScript SDK（如 `@logto/browser`、`@logto/react`、`@logto/vue` 或 `@logto/node`）中，透過 `extraParams` 傳遞 `acr_values` 與 `max_age`。於單頁應用程式中，若使用者已登入，請設 `clearTokens: false`，以便使用者放棄驗證升級或遇 OIDC 錯誤返回時，快取權杖仍保留：
+使用 Logto JavaScript / TypeScript SDK（例如 `@logto/browser`、`@logto/react`、`@logto/vue` 或 `@logto/node`）時，請透過 `extraParams` 傳入 `acr_values` 和 `max_age`。在使用者已登入的單頁應用程式中，請設定 `clearTokens: false`，以便使用者放棄升級驗證或收到 OIDC 錯誤返回時，仍保留快取的權杖：
 
 ```ts
 await signIn({
@@ -196,33 +198,33 @@ await signIn({
 });
 ```
 
-於 callback 路由中，於呼叫 `handleSignInCallback()` 前檢查 `error`：
+在回呼路由中，請先檢查 `error`，再呼叫 `handleSignInCallback()`：
 
 ```ts
 const params = new URLSearchParams(window.location.search);
 const error = params.get('error');
 
 if (error === 'unmet_authentication_requirements') {
-  // 使用者無法達成請求的 ACR（或 prompt=none 偵測到差距）。
-  // 可選擇以較弱等級（如 'urn:logto:acr:1fa'）重試，或顯示說明。
+  // 使用者無法達到要求的 ACR（或 prompt=none 偵測到缺口）。
+  // 你可以選擇使用較低的等級（例如 'urn:logto:acr:1fa'）重試，或顯示說明。
   return;
 }
 ```
 
-:::tip[針對不同 API 資源進行驗證升級]
-驗證情境屬於 Logto 會話，而非單一 API 資源。以 `resource` 標示請求驗證升級，會針對該資源發出提升後的權杖（若其權限範圍尚未授權則提示同意）。先前針對其他 API 資源發出的權杖不會改變；每個資源伺服器會根據收到的權杖檢查 `acr` 與 `auth_time`。
+:::tip[針對不同 API 資源提升驗證等級]
+驗證脈絡屬於 Logto 工作階段，而非單一 API 資源。使用 `resource` 標示符要求升級驗證時，Logto 會為該資源發出驗證等級更高的權杖（如果尚未同意其權限範圍，會提示使用者授權）。先前為其他 API 資源發出的權杖不會變更；每個資源伺服器都會評估傳入權杖中的 `acr` 和 `auth_time`。
 :::
 
-## 於受保護資源伺服器發出挑戰與驗證 \{#challenge-and-validate-on-a-protected-resource-server}
+## 在受保護的資源伺服器上發出挑戰並驗證 \{#challenge-and-validate-on-a-protected-resource-server}
 
-授權決策應於你的後端或受保護資源伺服器執行：
+授權決策應由你的後端或受保護的資源伺服器處理：
 
-- 請**僅於資源伺服器驗證存取權杖**，切勿驗證 ID 權杖。
-- 瀏覽器應用程式應將存取權杖視為不透明。你的應用程式可從 ID 權杖讀取 `acr` 與 `auth_time` 以協調 UI 狀態，但**絕不可依賴前端解碼進行安全管控**。
+- 務必在資源伺服器上驗證**存取權杖 (Access token)**，絕不要驗證 ID 權杖 (ID token)。
+- 瀏覽器應用程式應將存取權杖 (Access token) 視為不透明資料。應用程式可以在傳送請求前，從 ID 權杖讀取 `acr` 和 `auth_time` 以協調 UI 狀態，但絕不能依賴用戶端解碼來執行安全性驗證。
 
-### 回應 RFC 9470 挑戰 \{#return-an-rfc-9470-challenge}
+### 傳回 RFC 9470 挑戰 \{#return-an-rfc-9470-challenge}
 
-當存取權杖作為持有者權杖（簽章、`iss`、`aud`、`exp`、`scope` 均有效）但缺少所需 `acr` 或超過 `max_age` 時，請以 `401 Unauthorized` 及 [RFC 9470](https://www.rfc-editor.org/rfc/rfc9470.html) `WWW-Authenticate` 標頭回應：
+當存取權杖作為 Bearer 權杖有效（簽章、`iss`、`aud`、`exp` 和 `scope` 均有效），但缺少所需的 `acr` 或超出 `max_age` 時間範圍，請回應 `401 Unauthorized`，並加入 [RFC 9470](https://www.rfc-editor.org/rfc/rfc9470.html) `WWW-Authenticate` 標頭：
 
 ```http
 HTTP/1.1 401 Unauthorized
@@ -232,11 +234,11 @@ WWW-Authenticate: Bearer error="insufficient_user_authentication",
   max_age="300"
 ```
 
-當你的應用程式收到帶有 `error="insufficient_user_authentication"` 的 `401` 時，請解析 `WWW-Authenticate` 中的 `acr_values` 與 `max_age`，本地保存使用者的待處理路由或意圖，帶著這些參數觸發 `signIn()`，並以新發出的存取權杖重試 API 呼叫一次。請防止重試迴圈：若 callback 後重試仍收到 `401`，請勿再次啟動驗證升級。
+應用程式收到帶有 `error="insufficient_user_authentication"` 的 `401` 時，請從 `WWW-Authenticate` 解析 `acr_values` 和 `max_age`，在本機保存使用者待處理的路由或意圖，使用這些參數觸發 `signIn()`，然後使用新發出的存取權杖 (Access token) 重試一次 API 呼叫。若回呼後重試的請求仍收到 `401`，請勿再次啟動升級驗證，以避免重試迴圈。
 
 ### 驗證 JWT 存取權杖 \{#validate-jwt-access-tokens}
 
-當請求 API 資源標示符（`resource`）時，Logto 會發出包含 `acr`、`amr` 與 `auth_time` 的簽章 JWT 存取權杖：
+要求 API 資源標示符（`resource`）時，Logto 會發出已簽署的 JWT 存取權杖，其中包含 `acr`、`amr` 和 `auth_time`：
 
 ```json
 {
@@ -253,7 +255,7 @@ WWW-Authenticate: Bearer error="insufficient_user_authentication",
 }
 ```
 
-於[驗證標準 JWT 宣告](/authorization/validate-access-tokens)（簽章、`iss`、`aud`、`exp`、`scope`）後，請依滿足關係驗證 `acr`，並以你的政策比較 `auth_time`（切勿用 `iat`）：
+[驗證標準 JWT 宣告](/authorization/validate-access-tokens)（使用 JWKS 驗證簽章，以及檢查 `iss`、`aud`、`exp` 和 `scope`）後，請使用符合關係驗證 `acr`，並根據你的政策比較 `auth_time`（絕不要使用 `iat`）：
 
 ```ts
 import { createRemoteJWKSet, jwtVerify } from 'jose';
@@ -307,9 +309,9 @@ export async function verifySensitiveRequest(
 }
 ```
 
-### 透過查詢驗證不透明存取權杖 \{#validate-opaque-access-tokens-via-introspection}
+### 透過內省驗證不透明存取權杖 \{#validate-opaque-access-tokens-via-introspection}
 
-未請求 API `resource` 時，Logto 會發出[不透明存取權杖](/concepts/opaque-token)。請呼叫 [RFC 7662](https://www.rfc-editor.org/rfc/rfc7662.html) 查詢端點（`POST /oidc/token/introspection`，需用戶端驗證）；Logto 於有效回應頂層返回 `acr`、`amr` 與 `auth_time`：
+未要求 API `resource` 時，Logto 會發出[不透明存取權杖 (Opaque access token)](/concepts/opaque-token)。請使用用戶端驗證呼叫 [RFC 7662](https://www.rfc-editor.org/rfc/rfc7662.html) 內省端點（`POST /oidc/token/introspection`）來驗證。Logto 會在有效回應的頂層傳回 `acr`、`amr` 和 `auth_time`：
 
 ```bash
 curl -X POST https://[tenant-id].logto.app/oidc/token/introspection \
@@ -319,7 +321,7 @@ curl -X POST https://[tenant-id].logto.app/oidc/token/introspection \
   --data-urlencode "token_type_hint=access_token"
 ```
 
-查詢回應範例：
+內省回應範例：
 
 ```json
 {
@@ -337,47 +339,47 @@ curl -X POST https://[tenant-id].logto.app/oidc/token/introspection \
 }
 ```
 
-請先檢查 `active === true`，再依上述方式檢查 `acrSatisfies` 與 `auth_time`。
+請先確認 `active === true`，再套用與上述相同的 `acrSatisfies` 和 `auth_time` 檢查。
 
-### Custom JWT 的保留宣告 \{#reserved-claims-in-custom-jwt}
+### Custom JWT 中的保留宣告 \{#reserved-claims-in-custom-jwt}
 
-於使用者存取權杖中，`acr`、`amr` 與 `auth_time` 為保留宣告：[自訂存取權杖腳本](/developers/custom-token-claims/create-script)不可覆寫或於 Logto 未產生驗證情境時新增。
+在使用者存取權杖 (Access tokens) 中，`acr`、`amr` 和 `auth_time` 是保留欄位：[自訂存取權杖 (Access token) 指令碼](/developers/custom-token-claims/create-script)無法覆寫這些欄位，也無法在 Logto 未推導出驗證脈絡時新增這些欄位。
 
-## 建立第一因素與註冊 MFA \{#establishing-a-first-factor-and-enrolling-mfa}
+## 建立第一因素並註冊 MFA \{#establishing-a-first-factor-and-enrolling-mfa}
 
-被要求 `urn:logto:acr:1fa` 或 `urn:logto:acr:mfa` 的使用者，可能尚未具備達成該等級所需憑證——例如僅有密碼但未註冊 MFA 的使用者，或僅有社交登入、無密碼/主要信箱/電話碼/MFA 因素的使用者。Logto 允許於**同一次登入或驗證升級互動中**建立缺少的第一因素與註冊 MFA，並以嚴格新鮮度前置條件把關，確保僅靠被竊會話 cookie 絕無法註冊或建立任何因素：
+使用者收到 `urn:logto:acr:1fa` 或 `urn:logto:acr:mfa` 提示時，可能還沒有達到該等級所需的憑證，例如從未註冊 MFA 的純密碼使用者，或沒有密碼、主要電子郵件 / 電話驗證碼或 MFA 因素的純社交登入使用者。Logto 允許使用者在**同一次登入或升級驗證互動中**建立缺少的第一因素並註冊 MFA，但會嚴格限制近期驗證條件，以確保光憑遭竊的工作階段 Cookie 絕不會被用來註冊或建立任何項目：
 
-- **註冊 MFA 因素**：僅於使用者無已註冊可達成 `urn:logto:acr:mfa` 的 MFA 因素時提供，且**僅於本次互動已驗證或建立 Logto 可驗證第一因素（`1fa` 或 `both` 等級）後**才可註冊。
-  - 會話儲存的 `acr` 或受信任裝置 cookie 均不滿足此條件。已登入密碼使用者若無 MFA，需先於驗證升級中重新輸入密碼，方可綁定 TOTP 或 WebAuthn passkey（可選備用碼與 TOTP/WebAuthn 一同綁定；備用碼不可單獨註冊）。
-- **建立第一因素**：僅於使用者缺乏可達成目標等級的第一因素時提供（如僅有社交登入請求 `1fa`，或僅有 `mfa` 角色因素如 TOTP 請求 `mfa`），且**僅於本次互動已持有新鮮主體證明時**：
-  - **現有會話驗證升級時**，使用者需以已連結的社交或企業級單一登入 (SSO) 連接器重新驗證主體。若上游 callback 對應到不同使用者或未連結帳號，Logto 會以 `403` 拒絕——不允許註冊或帳號連結。
-  - 主體證明成功後，使用者可建立租戶啟用的登入第一因素：密碼（啟用密碼登入時）、已驗證主要電子郵件或電話（啟用並有有效連接器時）。例如，僅有社交登入的使用者以 Google 重新驗證並設密碼，最終會得 `acr="urn:logto:acr:1fa"` 與 `amr=["fed", "pwd"]`。
-  - 若使用者已有可驗證方法，則不會提供建立選項。
+- **註冊 MFA 因素**：只有在使用者沒有可達到 `urn:logto:acr:mfa` 的已註冊 MFA 因素時才會提供，且**只有在目前互動中已驗證或建立一項可由 Logto 驗證的第一因素（`1fa` 或 `both` 類別）後才會提供**。
+  - 工作階段儲存的 `acr` 和受信任裝置 Cookie 都不能符合此條件。沒有 MFA 的已登入密碼使用者，必須先在升級驗證過程中重新輸入密碼，之後才能綁定 TOTP 或 WebAuthn 通行密鑰（可選擇同時註冊備用代碼；備用代碼不能單獨註冊）。
+- **建立第一因素**：只有在使用者缺少可達到目標等級的第一因素時才會提供（例如要求 `1fa` 的純社交登入使用者沒有任何符合條件的方法，或要求 `mfa` 的使用者只有 TOTP 等 `mfa` 角色因素），且**只有在目前互動中已持有近期的主體證明時才會提供**：
+  - **在既有工作階段中升級驗證**時，使用者必須透過 Sign-in Experience 中已啟用且**已連結**的社交或企業級單一登入 (SSO) 連接器重新驗證，以證明主體。如果上游回呼解析為不同使用者或未連結的帳戶，Logto 會以 `403` 拒絕；不允許註冊或連結帳戶。
+  - 主體證明成功後，使用者可以建立租戶所啟用的任一登入第一因素：密碼（啟用密碼登入時），或已驗證的主要電子郵件或電話號碼（啟用登入方式且有有效電子郵件或 SMS 連接器時）。例如，純社交登入使用者透過 Google 重新驗證並設定密碼後，會以 `acr="urn:logto:acr:1fa"` 和 `amr=["fed", "pwd"]` 完成流程。
+  - 使用者已經有符合條件的方法可供驗證時，絕不會提供建立新方法作為替代方案。
 
-Logto 將互動中建立並綁定的憑證或 MFA 因素視同於本次驗證通過，因此使用者可立即完成驗證升級，不會再次被要求剛設立的因素。於純驗證升級中建立新憑證或因素時，Logto 會發出 `User.Data.Updated` webhook 事件。若租戶未啟用任何可驗證、建立或註冊的方法（或使用者無已連結社交/SSO 連接器可證明主體），Logto 會以 `error=unmet_authentication_requirements` 結束互動。
+在互動期間建立並綁定的憑證或 MFA 因素，會與在互動期間驗證的項目同等看待，因此使用者可立即完成升級驗證，不會再次被要求驗證剛設定的因素。使用者在純升級驗證期間建立新憑證或因素時，Logto 會發出 `User.Data.Updated` Webhook 事件。如果租戶沒有啟用任何使用者可驗證、建立或註冊的方法（或使用者沒有已連結的社交 / SSO 連接器可用來證明主體），Logto 會以 `error=unmet_authentication_requirements` 結束互動。
 
-## 帳戶 API 與帳戶中心 \{#account-api-and-account-center}
+## Account API 和 Account Center \{#account-api-and-account-center}
 
-### 帳戶 API 授權政策 \{#account-api-authorization-policy}
+### Account API 授權政策 \{#account-api-authorization-policy}
 
-敏感的 [Account API](/end-user-flows/account-settings/by-account-api) 操作——如更新密碼、主要電子郵件、主要電話、使用者名稱、連結/移除社交身分、管理 MFA 因素與設定、管理個人存取權杖、檢視/撤銷作用中會話、應用授權與受信任裝置——需：
+敏感的 [Account API](/end-user-flows/account-settings/by-account-api) 操作，例如更新密碼、主要電子郵件、主要電話或使用者名稱，連結或移除社交身分，管理 MFA 因素和設定、個人存取權杖，以及檢視或撤銷有效工作階段、應用程式授權和受信任裝置，都需要符合以下條件：
 
-1. **第一方應用程式存取**：第三方 OIDC 應用程式（`isThirdParty: true`）與 CIMD 用戶端無法變更敏感 Account API 資源，也不會收到 Account API 驗證升級挑戰，即使帶有 `urn:logto:acr:mfa`。
-2. **近期身分驗證**，可由下列**任一**方式滿足：
-   - **OIDC 驗證情境**：不透明存取權杖帶有 `acr` 滿足 `urn:logto:acr:1fa`（`urn:logto:acr:1fa` 或 `urn:logto:acr:mfa`）**且** `now - auth_time <= maximumAuthenticationAgeInSeconds`（嚴格以 `auth_time` 計算，非 `iat`）。
-   - **驗證紀錄（`logto-verification-id`）**：針對直接整合 Account API，Logto 仍接受由 `POST /api/verifications/password` 或 `POST /api/verifications/verification-code` + `/verify` 建立的 10 分鐘有效驗證紀錄 ID，於請求標頭 `logto-verification-id` 傳送。
+1. **第一方應用程式存取權**：第三方 OIDC 應用程式（`isThirdParty: true`）和 Client ID Metadata Document（CIMD）用戶端無法修改敏感的 Account API 資源，也無法取得 Account API 升級驗證挑戰，即使持有 `urn:logto:acr:mfa` 也一樣。
+2. **近期身分驗證**，符合下列任一條件：
+   - **OIDC 驗證脈絡**：不透明存取權杖 (Opaque access token) 帶有符合 `urn:logto:acr:1fa` 的 `acr`（`urn:logto:acr:1fa` 或 `urn:logto:acr:mfa`），**且** `now - auth_time <= maximumAuthenticationAgeInSeconds`（嚴格依照 `auth_time` 評估，絕不使用 `iat`）。
+   - **驗證記錄 (`logto-verification-id`)**：對於直接整合 Account API 的情況，Logto 仍接受有效且未過期的 10 分鐘驗證記錄 ID。該 ID 需透過 `POST /api/verifications/password` 或 `POST /api/verifications/verification-code` + `/verify` 建立，並放在 `logto-verification-id` 請求標頭中。
 
-:::info[設定近期驗證時限]
-預設 `maximumAuthenticationAgeInSeconds` 為**600 秒（10 分鐘）**。你可於每個租戶設定 1–120 分鐘（60–7,200 秒），路徑為 <CloudLink to="/sign-in-experience/account-center">Console > Sign-in & account > Account center</CloudLink> 下的**Recent authentication**，或透過 Management API（`PATCH /api/account-center`，帶 `maximumAuthenticationAgeInSeconds`）。
+:::info[設定近期驗證時間範圍]
+`maximumAuthenticationAgeInSeconds` 預設為 **600 秒（10 分鐘）**。你可以在 <CloudLink to="/sign-in-experience/account-center">Console > 登入與帳戶 > Account center</CloudLink> 的**近期驗證**設定中，依租戶將時間設為 **1 到 120 分鐘（60–7,200 秒）**，或透過 Management API 使用 `PATCH /api/account-center` 和 `maximumAuthenticationAgeInSeconds` 進行設定。
 
-使用 OIDC 驗證情境時，剛以 Logto 可驗證方法登入或註冊的使用者，可於此時限內執行敏感 Account API 操作，無需額外驗證提示。注意，透過 Verification API 建立的 `logto-verification-id` 紀錄仍維持 10 分鐘有效期以保相容性。
+使用 OIDC 驗證脈絡時，剛使用可由 Logto 驗證的方法登入或註冊的使用者，在此時間範圍內可以執行敏感的 Account API 操作，不必另外提示驗證。請注意，透過 Verification API 建立的 `logto-verification-id` 記錄，為保持向下相容，仍使用固定的 10 分鐘存留時間（TTL）。
 :::
 
-Account API 亦保留初始密碼例外：目前無密碼、主要電子郵件或主要電話的使用者，可透過 `POST /api/my-account/password` 設定初始密碼，無需近期身分驗證。透過 Account API 設定密碼不會更新 OIDC 會話的 `acr`，亦不授權後續敏感操作。
+Account API 也保留初始密碼例外：目前沒有密碼、主要電子郵件或主要電話的使用者，可以透過 `POST /api/my-account/password` 設定初始密碼，不必近期身分驗證。透過 Account API 設定密碼不會更新 OIDC 工作階段的 `acr`，也不會授權後續的敏感操作。
 
-### Account API `WWW-Authenticate` 挑戰 \{#account-api-www-authenticate-challenge}
+### Account API 的 `WWW-Authenticate` 挑戰 \{#account-api-www-authenticate-challenge}
 
-當第一方 Account API 請求同時缺乏新鮮 `urn:logto:acr:1fa` 存取權杖與有效 `logto-verification-id` 標頭時，Logto 會以 `401 Unauthorized` 回應，保留現有 JSON 錯誤主體以保相容，並加上 RFC 9470 `WWW-Authenticate` 標頭與租戶設定的 `max_age`：
+第一方 Account API 請求同時缺少近期有效的 `urn:logto:acr:1fa` 存取權杖 (Access token) 和有效的 `logto-verification-id` 標頭時，Logto 會回應 `401 Unauthorized`，保留既有 JSON 錯誤主體以維持相容性，並加入含有租戶設定之 `max_age` 的 RFC 9470 `WWW-Authenticate` 標頭：
 
 ```http
 HTTP/1.1 401 Unauthorized
@@ -390,19 +392,21 @@ Content-Type: application/json
 }
 ```
 
-### 預建帳戶中心 \{#prebuilt-account-center}
+### 預建 Account Center \{#prebuilt-account-center}
 
-[預建帳戶中心 UI](/end-user-flows/account-settings/by-account-center-ui)（`/account/*`）僅使用 OIDC 驗證升級，**不會**建立 `logto-verification-id` 權限紀錄：
+[預建的 Account Center UI](/end-user-flows/account-settings/by-account-center-ui)（`/account/*`）僅使用 OIDC 升級驗證，絕不建立 `logto-verification-id` 權限記錄：
 
-- 它會於本地 ID 權杖檢查 `acr` 與 `auth_time`，於敏感即時操作或多步驟子頁面前主動啟動驗證升級（當登入不滿足 `urn:logto:acr:1fa` 或已過期時），亦會處理 Account API 發出的 RFC 9470 `401` 挑戰作為備援。
-- 驗證升級完成後，帳戶中心會替換權杖組，並最多恢復一次待處理動作。
+- 它會檢查本機 ID 權杖中的 `acr` 和 `auth_time`，如果登入時未達到 `urn:logto:acr:1fa` 或驗證已過期，便會在敏感的內嵌操作或多步驟子頁面開始前主動啟動升級驗證；如果 Account API 回傳 RFC 9470 `401` 挑戰，也會處理該挑戰作為後備方案。
+- 升級驗證完成後，Account Center 會替換其權杖組合，並最多恢復一次待處理操作。
 
 ## 相關資源 \{#related-resources}
 
 <Url href="/end-user-flows/mfa">多重要素驗證 (MFA)</Url>
-<Url href="/authorization/validate-access-tokens">如何於 API 服務或後端驗證存取權杖</Url>
-<Url href="/concepts/opaque-token">不透明權杖 (Opaque token) 與查詢</Url>
+<Url href="/authorization/validate-access-tokens">
+  如何在 API 服務或後端驗證存取權杖 (Access tokens)
+</Url>
+<Url href="/concepts/opaque-token">不透明權杖 (Opaque token) 和內省</Url>
 <Url href="/end-user-flows/account-settings/by-account-api">透過 Account API 管理帳戶設定</Url>
 <Url href="/end-user-flows/account-settings/by-account-center-ui">
-  透過預建帳戶中心 UI 管理帳戶設定
+  透過預建的 Account Center UI 管理帳戶設定
 </Url>

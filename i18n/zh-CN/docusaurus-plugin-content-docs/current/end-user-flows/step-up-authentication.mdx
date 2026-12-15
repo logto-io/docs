@@ -1,55 +1,57 @@
 ---
-description: 使用 acr_values 和 max_age 请求重新认证 (Authentication) 或多因素认证 (MFA) 保证，发起 RFC 9470 挑战，并在令牌中校验 acr、amr 和 auth_time。
-sidebar_label: 分级认证 (Step-up authentication)
+description: 使用 acr_values 和 max_age 请求重新认证或多因素认证 (MFA) 保证级别，发出 RFC 9470 challenge，并验证令牌中的 acr、amr 和 auth_time。
+sidebar_label: 步进式认证
 sidebar_position: 3.5
 ---
 
-# 分级认证 (Step-up authentication)
+# 步进式认证
 
-分级认证 (Step-up authentication) 允许应用在执行敏感操作（如授权支付、查看机密记录或修改账户安全设置）前，要求用户进行最近的认证 (Authentication) 或更高的认证 (Authentication) 保证等级，而无需让用户退出登录。
+步进式认证允许应用程序在执行敏感操作之前，要求用户最近进行过认证 (Authentication)，或达到更高的认证 (Authentication) 保证级别，例如授权支付、查看机密记录或修改账户安全设置，而无需让用户退出登录。
 
-Logto 实现了基于标准的分级认证 (Step-up authentication)，构建于 [OpenID Connect Core](https://openid.net/specs/openid-connect-core-1_0.html)、[RFC 9470 (OAuth 2.0 Step Up Authentication Challenge Protocol)](https://www.rfc-editor.org/rfc/rfc9470.html) 和 [RFC 8176 (Authentication Method Reference Values)](https://www.rfc-editor.org/rfc/rfc8176.html) 之上：
+Logto 基于 [OpenID Connect Core](https://openid.net/specs/openid-connect-core-1_0.html)、[RFC 9470 (OAuth 2.0 Step Up Authentication Challenge Protocol)](https://www.rfc-editor.org/rfc/rfc9470.html) 和 [RFC 8176 (Authentication Method Reference Values)](https://www.rfc-editor.org/rfc/rfc8176.html) 实现了基于标准的步进式认证：
 
-1. 受保护的资源服务器在令牌不足时，使用 `401 Unauthorized` 和带有 `acr_values` 及 `max_age` 的 RFC 9470 `WWW-Authenticate` 响应头发起挑战。
-2. 你的应用通过携带 `acr_values` 和 `max_age` 启动授权码流程 (Authorization Code Flow)。当已存在认证 (Authentication) 会话时，Logto 固定已登录用户，仅提示缺失的验证步骤。
-3. Logto 在会话中记录认证 (Authentication) 上下文（`acr`、`amr` 和 `auth_time`），并在 ID 令牌、JWT 访问令牌和不透明令牌 (Opaque token) 鉴权响应中返回。
+1. 受保护的资源服务器会对保证级别不足的令牌返回 `401 Unauthorized`，并在 RFC 9470 `WWW-Authenticate` 标头中携带 `acr_values` 和 `max_age`。
+2. 你的应用程序使用 `acr_values` 和 `max_age` 发起 Authorization Code Flow。如果已存在经过认证的会话，Logto 会固定已登录用户，并仅提示用户完成缺失的验证。
+3. Logto 会在会话中记录已达到的认证 (Authentication) 上下文（`acr`、`amr` 和 `auth_time`），并将其写入 ID 令牌、JWT 访问令牌 (Access token) 和不透明令牌 (Opaque token) introspection 响应。
 
 ```mermaid
 sequenceDiagram
-  participant App as 你的应用（前端）
+  participant App as 你的应用程序（前端）
   participant API as 受保护的资源服务器（后端）
   participant OP as Logto OIDC 提供方
   participant UX as Logto 体验 (Experience)
 
-  App->>API: 使用当前访问令牌请求敏感操作
-  API-->>App: 401 Unauthorized + WWW-Authenticate (acr_values, max_age)
-  App->>OP: GET /oidc/auth (acr_values, max_age, PKCE, state)
-  OP->>OP: 检查会话 acr 和 auth_time
-  alt 会话已满足第一个请求的等级且在 max_age 内
-    OP-->>App: 重定向并返回授权码（无界面）
-  else 需要分级认证 (Step-up)
-    OP->>UX: 启动分级认证 (Step-up)，固定主体
-    UX->>UX: 仅验证缺失的因子
-    UX->>OP: 提交获得的 acr 和 amr
-    OP-->>App: 重定向并返回授权码
+  App->>API: 使用当前访问令牌 (Access token) 请求敏感操作
+  API-->>App: 401 Unauthorized + WWW-Authenticate（acr_values、max_age）
+  App->>OP: GET /oidc/auth（acr_values、max_age、PKCE、state）
+  OP->>OP: 评估会话 acr 和 auth_time
+  alt 会话满足第一个请求的类别，且在 max_age 范围内
+    OP-->>App: 重定向并携带授权码（无 UI）
+  else 需要步进验证
+    OP->>UX: 使用固定的主体启动步进验证
+    UX->>UX: 仅验证缺失的因素
+    UX->>OP: 提交已达到的 acr 和 amr
+    OP-->>App: 重定向并携带授权码
   end
-  App->>OP: POST /oidc/token（交换授权码）
-  OP-->>App: ID 令牌 + 访问令牌（acr, amr, auth_time）
-  App->>API: 使用提升后的访问令牌重试敏感操作
+  App->>OP: POST /oidc/token（兑换授权码）
+  OP-->>App: ID 令牌 + 访问令牌 (Access token)（acr、amr、auth_time）
+  App->>API: 使用提升后的访问令牌 (Access token) 重试敏感操作
   API-->>App: 200 OK
 ```
 
+当你的后端需要能够证明用户最近进行过认证 (Authentication) 或达到更高保证级别的用户访问令牌 (Access token) 时，请使用 OIDC 步进式认证。如果你的应用程序需要在自己的 UI 中收集并验证已注册的身份验证器应用代码，以完成特定操作，请参阅[在应用程序中验证 TOTP 代码](/end-user-flows/mfa/authenticator-app-otp#verify-a-totp-code-in-your-application)。此项检查会验证代码，但不会更改用户的 OIDC 认证 (Authentication) 上下文。
+
 ## 认证 (Authentication) 上下文模型 \{#authentication-context-model}
 
-每一次通过 Logto 体验 (Experience) 完成的登录、注册和分级认证 (Step-up) 都会在 OIDC 会话上记录三个标准声明 (Claim)，无论应用是否请求了 `acr_values`：
+每次通过 Logto Experience 完成登录、注册和步进验证时，都会在 OIDC 会话上记录三个标准声明，无论应用程序是否请求了 `acr_values`：
 
-| Claim       | Type       | 描述                                                                   |
-| ----------- | ---------- | ---------------------------------------------------------------------- |
-| `acr`       | `string`   | 认证 (Authentication) 上下文等级引用——已达成的保证等级。未满足时省略。 |
-| `amr`       | `string[]` | 认证 (Authentication) 方法引用——本次交互中使用的验证方式。             |
-| `auth_time` | `number`   | 终端用户认证 (Authentication) 完成时的 Unix 时间戳（秒）。             |
+| 声明        | 类型       | 描述                                                                                                         |
+| ----------- | ---------- | ------------------------------------------------------------------------------------------------------------ |
+| `acr`       | `string`   | Authentication Context Class Reference（认证上下文类别引用）——已达到的保证级别。如果未达到任何级别，则省略。 |
+| `amr`       | `string[]` | Authentication Methods References（认证方法引用）——此次交互中使用的验证方法。                                |
+| `auth_time` | `number`   | 终端用户认证 (Authentication) 完成时的 Epoch 时间戳（以秒为单位）。                                          |
 
-Logto 在 OIDC 发现文档（`/.well-known/openid-configuration` 和 `/.well-known/oauth-authorization-server`）中声明这些能力：
+Logto 会在 OIDC Discovery（`/.well-known/openid-configuration` 和 `/.well-known/oauth-authorization-server`）中公布这些功能：
 
 ```json
 {
@@ -58,115 +60,115 @@ Logto 在 OIDC 发现文档（`/.well-known/openid-configuration` 和 `/.well-kn
 }
 ```
 
-在 ID 令牌中，`acr`、`amr` 和 `auth_time` 只要会话中存在，就会包含在标准 `openid` scope 下。在用户访问令牌中，Logto 会将它们从授权码、设备码或刷新令牌复制到 JWT 负载和不透明令牌 (Opaque token) 鉴权响应中。刷新令牌轮换会保留原始的 `acr`、`amr` 和 `auth_time`——刷新令牌不会更新 `auth_time`。其他授权类型（如客户端凭证和令牌交换）不会发出认证 (Authentication) 上下文声明。
+只要会话中存在 `acr`、`amr` 和 `auth_time`，它们就会包含在 ID 令牌的标准 `openid` 权限 (Scope) 中。在用户访问令牌 (Access token) 中，Logto 会将它们从授权码、设备码或刷新令牌 (Refresh token) 复制到 JWT 负载和不透明令牌 (Opaque token) introspection 响应中。刷新令牌 (Refresh token) 轮换会保留原有的 `acr`、`amr` 和 `auth_time`——刷新令牌不会更新 `auth_time`。其他授权类型（例如 client credentials 和 token exchange）不会发出认证 (Authentication) 上下文声明。
 
 ### 支持的 ACR 值 \{#supported-acr-values}
 
-Logto 定义了两个认证 (Authentication) 上下文等级引用（`acr`）值：
+Logto 定义了两个 Authentication Context Class Reference（认证上下文类别引用，`acr`）值：
 
-| ACR 值              | 含义                                                                                                                       | 满足关系                                 |
-| ------------------- | -------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------- |
-| `urn:logto:acr:1fa` | 至少有一个 Logto 直接验证或建立的因子：密码、主邮箱或主手机号验证码、魔法链接（登录时的一次性令牌）、或已绑定的 MFA 因子。 | `urn:logto:acr:1fa`                      |
-| `urn:logto:acr:mfa` | 一个 Logto 可验证的第一因子（`1fa` 角色）加上来自**不同**因子的 `mfa` 角色，或单独的用户验证 WebAuthn / 密钥。             | `urn:logto:acr:mfa`, `urn:logto:acr:1fa` |
+| ACR 值              | 含义                                                                                                                                       | 满足                                     |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------- |
+| `urn:logto:acr:1fa` | 至少有一个 Logto 在此次交互中直接验证或建立的因素：密码、主要电子邮件或手机号验证码、魔法链接（登录时的一次性令牌），或已注册的 MFA 因素。 | `urn:logto:acr:1fa`                      |
+| `urn:logto:acr:mfa` | Logto 可验证的第一因素（`1fa` 角色）证明与来自**不同**因素的 `mfa` 角色证明组合，或单独使用经过用户验证的 WebAuthn / passkey 断言。        | `urn:logto:acr:mfa`、`urn:logto:acr:1fa` |
 
-满足关系为 `urn:logto:acr:mfa` → `urn:logto:acr:1fa`：任何持有 `urn:logto:acr:mfa` 的会话或令牌也满足对 `urn:logto:acr:1fa` 的要求。不支持标准的 `phr` 和 `phrh` ACR 值；WebAuthn 和密钥认证需用户验证，映射为 `urn:logto:acr:mfa`。
+满足关系为 `urn:logto:acr:mfa` → `urn:logto:acr:1fa`：任何持有 `urn:logto:acr:mfa` 的会话或令牌，也满足 `urn:logto:acr:1fa` 的要求。不支持标准的 `phr` 和 `phrh` ACR 值；WebAuthn 和 passkey 流程要求用户验证，并映射到 `urn:logto:acr:mfa`。
 
-在推导 `urn:logto:acr:mfa` 时，Logto 会将每种可验证方式按其可承担的角色分类：
+在推导 `urn:logto:acr:mfa` 时，Logto 会根据每种 Logto 可验证方法可承担的配对角色进行分类：
 
-- **第一因子（`1fa` 角色）**：密码、主邮箱验证码、主手机号验证码、一次性令牌（仅限登录）。
-- **第二因子（`mfa` 角色）**：身份验证器应用 OTP（TOTP）、备份码、MFA 邮箱验证码、MFA 手机验证码。未与 Logto 可验证第一因子配对的 `mfa` 角色（如社交登录 + TOTP）只能达到 `urn:logto:acr:1fa`，而非 `urn:logto:acr:mfa`。
-- **自足（`both` 角色）**：密钥登录和带用户验证的 WebAuthn MFA 一次性满足两个角色，直接达到 `urn:logto:acr:mfa`。
-- **因子区分规则**：`urn:logto:acr:mfa` 需要两个**不同**因子。两个第一因子（如注册时邮箱验证码 + 密码）、两个 `mfa` 角色（如 TOTP + 备份码）、或同一渠道的两次证明（如主邮箱验证码 + MFA 邮箱验证码）都只算作一个因子或角色，只能达到 `urn:logto:acr:1fa`。
-- **可信设备与自适应 MFA**：[可信设备](/end-user-flows/mfa/trusted-devices) 和自适应 MFA 跳过不会为当前交互提供任何证明，不计入 `acr`（如通过可信设备跳过 MFA 的密码登录，`acr="urn:logto:acr:1fa"`，`amr=["pwd"]`）。
+- **第一因素（`1fa`）角色**：密码、主要电子邮件验证码、主要手机号验证码，以及一次性令牌（仅限登录）。
+- **第二因素（`mfa`）角色**：身份验证器应用 OTP（TOTP）、备用码、MFA 电子邮件验证码和 MFA 手机号验证码。如果在没有 Logto 可验证第一因素的情况下验证了 `mfa` 角色因素（例如，社交登录 + TOTP），则达到的是 `urn:logto:acr:1fa`，而不是 `urn:logto:acr:mfa`。
+- **自足（`both`）角色**：passkey 登录和经过用户验证的 WebAuthn MFA 可在一次流程中满足两个角色，单独达到 `urn:logto:acr:mfa`。
+- **不同因素规则**：`urn:logto:acr:mfa` 要求两个**不同**的因素。两个第一因素（例如注册时的电子邮件验证码 + 密码）、两个 `mfa` 角色因素（例如 TOTP + 备用码），或同一基础渠道的两种证明（例如主要电子邮件验证码 + MFA 电子邮件验证码），都只计为一个因素或角色，达到 `urn:logto:acr:1fa`。
+- **受信任设备和自适应 MFA**：[受信任设备](/end-user-flows/mfa/trusted-devices)满足条件以及自适应 MFA 跳过，都无法证明当前交互中的任何内容，因此不会计入 `acr`（通过受信任设备跳过 MFA 的密码登录会得到 `acr="urn:logto:acr:1fa"` 和 `amr=["pwd"]`）。
 
-注册时也按同样规则记录认证 (Authentication) 上下文，因为创建账户时写入的凭证即证明了该账户。例如，用户名密码注册会得到 `acr="urn:logto:acr:1fa"` 和 `amr=["pwd"]`。
+注册也遵循相同规则记录认证 (Authentication) 上下文，因为创建账户时设置的凭据可以证明该账户。例如，使用用户名和密码注册会得到 `acr="urn:logto:acr:1fa"` 和 `amr=["pwd"]`。
 
 ### AMR 映射 \{#amr-mapping}
 
-Logto 使用 [RFC 8176](https://www.rfc-editor.org/rfc/rfc8176.html) 中的 `amr` 值，并增加 `fed` 表示联合认证 (Authentication)：
+Logto 会使用 [RFC 8176](https://www.rfc-editor.org/rfc/rfc8176.html) 中的值填充 `amr`，并为联合认证 (Authentication) 添加 `fed`：
 
-| Logto 验证方式                                               | `amr` 值             | 是否计入 `acr`    |
+| Logto 验证方法                                               | `amr` 值             | 计入 `acr`        |
 | ------------------------------------------------------------ | -------------------- | ----------------- |
-| 密码（验证通过，或注册/分级认证 (Step-up) 时新设置）         | `pwd`                | 是（`1fa` 角色）  |
-| 主邮箱验证码                                                 | `otp`                | 是（`1fa` 角色）  |
-| 主手机号验证码                                               | `sms`                | 是（`1fa` 角色）  |
-| 一次性令牌 / 魔法链接（仅限登录，分级认证 (Step-up) 不可用） | `otp`                | 是（`1fa` 角色）  |
-| 身份验证器应用 OTP（TOTP，验证或新绑定）                     | `otp`                | 是（`mfa` 角色）  |
-| MFA 邮箱验证码                                               | `otp`                | 是（`mfa` 角色）  |
-| MFA 手机验证码                                               | `sms`                | 是（`mfa` 角色）  |
-| 备份码                                                       | `otp`                | 是（`mfa` 角色）  |
-| 带用户验证的 WebAuthn MFA 或密钥登录（验证或新绑定）         | `pop`, `user`, `mfa` | 是（`both` 角色） |
-| 社交登录或企业单点登录 (SSO)                                 | `fed`                | 否                |
-| 任何获得 `urn:logto:acr:mfa` 的交互                          | 追加 `mfa`           | —                 |
+| 密码（已验证，或在注册或步进验证期间新设置）                 | `pwd`                | 是（`1fa` 角色）  |
+| 主要电子邮件验证码                                           | `otp`                | 是（`1fa` 角色）  |
+| 主要手机号验证码                                             | `sms`                | 是（`1fa` 角色）  |
+| 一次性令牌 / 魔法链接（仅限登录；步进验证不可用）            | `otp`                | 是（`1fa` 角色）  |
+| 身份验证器应用 OTP（TOTP，已验证或新绑定）                   | `otp`                | 是（`mfa` 角色）  |
+| MFA 电子邮件验证码                                           | `otp`                | 是（`mfa` 角色）  |
+| MFA 手机号验证码                                             | `sms`                | 是（`mfa` 角色）  |
+| 备用码                                                       | `otp`                | 是（`mfa` 角色）  |
+| WebAuthn MFA 或经过用户验证的 passkey 登录（已验证或新绑定） | `pop`、`user`、`mfa` | 是（`both` 角色） |
+| 社交登录或企业 SSO                                           | `fed`                | 否                |
+| 任何达到 `urn:logto:acr:mfa` 的交互                          | 追加 `mfa`           | —                 |
 
 #### 联合认证 (Authentication)（`fed`）\{#federated-authentication-fed}
 
-Logto 发出 `fed` 表示用户通过上游社交或企业单点登录 (SSO) 认证 (Authentication)，Logto 无法直接验证其方式。
+当用户通过上游社交或企业 SSO 断言完成认证 (Authentication)，且 Logto 无法直接验证其认证方法时，Logto 会发出 `fed`。
 
-- 纯社交或企业单点登录 (SSO) 登录/注册会记录 `amr=["fed"]` 和新的 `auth_time`，**不包含 `acr` 声明**。
-- `fed` 不是第一因子，重复上游登录不会提升 `acr`。社交登录后完成一个 Logto 可验证因子（如 TOTP）会得到 `acr="urn:logto:acr:1fa"` 和 `amr=["fed", "otp"]`。
-- 仅有 `auth_time` 并不代表任何保证——务必同时检查 `acr` 和 `auth_time`。
-- 哪个上游提供方认证 (Authentication) 了用户，会体现在 `identities` 和 `sso_identities` 声明中，而不是编码在 `amr`。
+- 纯社交或企业 SSO 登录或注册会记录 `amr=["fed"]` 和新的 `auth_time`，但**没有 `acr` 声明**。
+- `fed` 不是第一因素，重复进行上游登录也不会提高 `acr`。社交登录后完成一个 Logto 可验证因素（例如 TOTP）会得到 `acr="urn:logto:acr:1fa"` 和 `amr=["fed", "otp"]`。
+- 单独的 `auth_time` 不代表任何保证——务必结合 `auth_time` 检查 `acr`。
+- 用户通过哪个上游提供方完成认证 (Authentication)，会通过 `identities` 和 `sso_identities` 声明公开，而不是编码在 `amr` 中。
 
-### 分级认证 (Step-up) 如何更新会话和令牌声明 \{#how-step-up-updates-session-and-token-claims}
+### 步进验证如何更新会话和令牌声明 \{#how-step-up-updates-session-and-token-claims}
 
-当带有 `acr_values` 的授权请求到达现有 OIDC 会话且需要交互时，体验 (Experience) 进入**分级认证 (Step-up) 模式**：
+当带有 `acr_values` 的授权请求到达现有 OIDC 会话，并且需要用户交互时，Experience 会进入**步进模式**：
 
-- **主体固定与累积 ACR**：Logto 固定当前会话的 `sub`（不允许切换账户、输入标识符或注册），只要求缺失的保证。明确的会话方式会将其角色带入分级认证 (Step-up)：
-  - 已用 `pwd` 或 `sms` 认证 (Authentication) 的会话已提供 `1fa`，升级到 `urn:logto:acr:mfa` 时**只需**验证已绑定的 MFA 因子（即使 `max_age=0` 或 `prompt=login` 强制重新认证 (Authentication)）。
-  - 社交或企业单点登录 (SSO) 会话（`amr=["fed"]`）不提供 `1fa`，要达到 `urn:logto:acr:mfa`，需先证明（或建立）第一因子，或验证 WebAuthn 密钥。
-- **`amr` 和 `auth_time` 仅反映当前交互**：在密码会话上，分级认证 (Step-up) 时验证 TOTP 会产生 `acr="urn:logto:acr:mfa"`、`amr=["otp", "mfa"]` 和新的 `auth_time`。**依赖方必须从 `acr` 读取保证，不应仅从 `amr` 查找第一因子。**
-- **会话替换而非合并**：分级认证 (Step-up) 完成后，会话的 `acr`、`amr` 和 `auth_time` 会被新交互获得的上下文替换。比如为 `urn:logto:acr:1fa` 重新认证 (Authentication) 密码，会将会话设置为 `acr="urn:logto:acr:1fa"` 和 `amr=["pwd"]`。之前发出的令牌保留其签发时的声明。
-- **策略覆盖与副作用**：请求 `urn:logto:acr:1fa` 只需一次有效验证，不会重新执行租户的登录 MFA 策略。请求 `urn:logto:acr:mfa` 会忽略可信设备、用户 `skipMfaOnSignIn` 偏好和自适应 MFA 非触发结果。纯分级认证 (Step-up) 不会触发登录副作用，如 `PostSignIn` Webhook 或动作。
+- **固定主体和累积 ACR**：Logto 会固定当前会话的 `sub`（不允许切换账户、输入标识符或注册），并仅要求补足缺少的保证级别。明确的会话方法会将其配对角色带入步进验证：
+  - 使用 `pwd` 或 `sms` 认证 (Authentication) 的会话已提供 `1fa` 贡献，因此升级到 `urn:logto:acr:mfa` 时**只会**提示用户验证已注册的 MFA 因素（即使 `max_age=0` 或 `prompt=login` 强制重新认证 (Authentication)）。
+  - 社交或企业 SSO 会话（`amr=["fed"]`）未提供 `1fa` 贡献，因此要达到 `urn:logto:acr:mfa`，必须先证明（或建立）一个第一因素，再完成 MFA，或者验证 WebAuthn passkey。
+- **`amr` 和 `auth_time` 仅反映当前交互**：在密码会话中，步进验证期间验证 TOTP 会生成 `acr="urn:logto:acr:mfa"`、`amr=["otp", "mfa"]` 和新的 `auth_time`。**依赖方必须从 `acr` 读取保证级别，不得在 `amr` 中查找第一因素。**
+- **替换会话，而非合并**：步进验证完成后，会话的 `acr`、`amr` 和 `auth_time` 会替换为新交互达到的上下文。例如，针对 `urn:logto:acr:1fa` 重新进行密码认证 (Authentication)，会将会话设为 `acr="urn:logto:acr:1fa"` 和 `amr=["pwd"]`。之前签发的令牌会保留其签发时记录的声明。
+- **策略覆盖和副作用**：请求 `urn:logto:acr:1fa` 需要完成一个符合条件的有效验证，不会重新运行租户的登录 MFA 策略。请求 `urn:logto:acr:mfa` 时，会忽略受信任设备满足条件、用户的 `skipMfaOnSignIn` 偏好以及自适应 MFA 未触发的结果。纯步进验证不会运行 `PostSignIn` Webhook 或 actions 等登录副作用。
 
-如果请求 `acr_values` 时不存在已认证 (Authentication) 的 OIDC 会话，Logto 会走正常的登录或注册流程，并在发放授权码前强制要求满足所请求的 ACR。
+如果请求 `acr_values` 时不存在已认证的 OIDC 会话，Logto 会运行常规登录或注册流程，并在签发授权码之前将请求的 ACR 作为完成条件强制执行。
 
-## 请求分级认证 (Step-up authentication) \{#request-step-up-authentication}
+## 请求步进式认证 \{#request-step-up-authentication}
 
-在授权码流程 (Authorization Code Flow) 请求 `/oidc/auth` 时传递 `acr_values` 和 `max_age`。
+在 Authorization Code Flow 请求中向 `/oidc/auth` 传递 `acr_values` 和 `max_age`。
 
-### `acr_values` 的有序列表语义 \{#ordered-list-semantics-of-acr-values}
+### `acr_values` 的顺序列表语义 \{#ordered-list-semantics-of-acr-values}
 
-`acr_values` 是以空格分隔的可接受 ACR 值列表，**按调用方偏好顺序排列**（如 `urn:logto:acr:mfa urn:logto:acr:1fa`）。Logto 会忽略无法识别的值；如果**所有**请求的值都不支持（如 `acr_values=phr`），Logto 会在任何界面显示前立即失败，并带 `error=unmet_authentication_requirements` 重定向到 `redirect_uri`。
+`acr_values` 是由空格分隔的可接受 ACR 值列表，按**调用方偏好顺序**排列（例如 `urn:logto:acr:mfa urn:logto:acr:1fa`）。Logto 会忽略无法识别的值；如果请求值中**没有**任何受支持的值（例如 `acr_values=phr`），Logto 会在显示任何 UI 之前立即失败，并重定向到 `redirect_uri`，携带 `error=unmet_authentication_requirements`。
 
-当至少请求了一个支持的等级时：
+当请求中至少包含一个受支持的类别时：
 
-1. **第一个等级已满足**：如果已认证 (Authentication) 会话满足 `acr_values` 中**第一个**支持的等级，且满足 `max_age`，且未请求 `prompt=login`，Logto 会立即发放授权码，无需界面。
-2. **仅满足后续等级**：如果会话只满足后面列出的等级而不满足第一个——比如 `acr_values="urn:logto:acr:mfa urn:logto:acr:1fa"` 时会话为 `1fa`——Logto 仍会启动分级认证 (Step-up) 以追求前面的等级（`urn:logto:acr:mfa`）。
-   - 如果用户可以达到 `urn:logto:acr:mfa`（通过验证已绑定的 MFA 因子或绑定一个），体验 (Experience) 会提示操作。
-   - 如果 `urn:logto:acr:mfa` 无法达到（如用户未绑定 MFA 且租户未启用可绑定的 TOTP 或 WebAuthn），Logto 会回退到下一个可达等级（`urn:logto:acr:1fa`）。如果会话已满足该回退等级且未强制重新认证 (Authentication)，Logto 会直接完成，无需界面，并保留原始 `auth_time`。
-3. **严格失败并返回 `unmet_authentication_requirements`**：Logto 永远不会发放比当前交互追求的等级更弱的令牌。仅当**所有**列出的等级都无法达到时，Logto 才会带 `error=unmet_authentication_requirements` 重定向回 `redirect_uri`。
+1. **已满足第一个类别**：如果已认证会话满足 `acr_values` 中的**第一个**受支持类别，符合 `max_age` 要求，且没有请求 `prompt=login`，Logto 会立即签发授权码，不显示 UI。
+2. **只满足后续类别**：如果会话满足列表中后续类别，但不满足第一个类别——例如，在 `1fa` 会话上请求 `acr_values="urn:logto:acr:mfa urn:logto:acr:1fa"`——Logto 仍会启动步进交互，以达到优先级更高的类别（`urn:logto:acr:mfa`）。
+   - 如果用户可以达到 `urn:logto:acr:mfa`（通过验证已注册的 MFA 因素或注册一个因素），Experience 会提示用户完成相应验证。
+   - 如果无法达到 `urn:logto:acr:mfa`（例如，用户没有已注册的 MFA 因素，且租户没有启用可供注册的 TOTP 或 WebAuthn 因素），Logto 会回退到下一个可达到的类别（`urn:logto:acr:1fa`）。如果会话已满足这个回退类别，且没有强制进行新的认证 (Authentication)，Logto 会直接完成流程，不显示 UI，并保留会话原有的 `auth_time`。
+3. **严格失败并返回 `unmet_authentication_requirements`**：Logto 绝不会签发 ACR 弱于此次交互所追求类别的令牌。只有在列表中**没有**任何可达到的类别时，Logto 才会重定向回 `redirect_uri`，并携带 `error=unmet_authentication_requirements`。
 
-### 严格请求与弱等级重试模式 \{#strict-requests-vs-the-retry-with-weaker-class-pattern}
+### 严格请求与“重试较弱类别”模式 \{#strict-requests-vs-the-retry-with-weaker-class-pattern}
 
-根据你的应用如何处理无法满足 MFA 的用户，可选择以下两种模式：
+根据应用程序对无法满足 MFA 的用户的处理方式，可以选择以下两种模式之一：
 
-- **严格要求某一等级，然后在应用内重试或分支**：仅请求 `acr_values=urn:logto:acr:mfa`。Logto 保证只会返回 `mfa` 令牌或 `error=unmet_authentication_requirements`。收到 `unmet_authentication_requirements` 时，你的回调处理器可决定是否用 `acr_values=urn:logto:acr:1fa` 重试授权、阻止操作或进入审批流程。
-- **一次请求声明有序回退**：请求 `acr_values="urn:logto:acr:mfa urn:logto:acr:1fa"`。Logto 会在可达时优先追求 `mfa`，仅在用户和租户无法达到时自动回退到 `1fa`。请在最终访问令牌上校验 `acr`，以确认实际达成的等级。
+- **严格要求特定类别，然后在应用程序中重试或分支处理**：只请求 `acr_values=urn:logto:acr:mfa`。Logto 会确保最终得到 MFA 令牌，或重定向并返回 `error=unmet_authentication_requirements`。遇到 `unmet_authentication_requirements` 时，你的回调处理程序可以明确决定是否使用 `acr_values=urn:logto:acr:1fa` 重试授权、阻止操作，或将请求转到审批工作流。
+- **在一次请求中声明有序回退**：请求 `acr_values="urn:logto:acr:mfa urn:logto:acr:1fa"`。只要用户能够达到 MFA，Logto 就会优先完成 MFA；仅当该用户和租户无法达到 MFA 时，才会自动回退到 `1fa`。检查返回的访问令牌 (Access token) 中的 `acr`，以确认达到的级别。
 
 :::note
-放弃分级认证 (Step-up) 界面不会触发回退或通知你的应用——没有取消端点，放弃的交互会自动过期或被下一个授权请求替换。请在你的应用中自行管理待处理操作状态，若用户未完成回调而返回，应清除该状态。
+放弃步进验证页面不会触发回退，也不会通知你的应用程序——没有取消端点，放弃的交互只会过期或被下一个授权请求替换。请在应用程序中保留待处理的操作状态；如果用户返回时没有完成回调，则清除该状态。
 :::
 
-### 结合使用 `max_age` 和 `acr_values` \{#combining-max-age-and-acr-values}
+### 组合使用 `max_age` 和 `acr_values` \{#combining-max-age-and-acr-values}
 
-`max_age` 指定自用户上次主动认证 (Authentication)（`auth_time`）以来允许的最大秒数：
+`max_age` 指定自用户上次主动认证 (Authentication)（`auth_time`）以来允许经过的最长时间（秒）：
 
-- `max_age` 检查的是 `auth_time`，**不是**令牌 `exp`。刷新令牌不会重置 `auth_time`。
-- `max_age=0`（或 `prompt=login`）即使会话已持有所需 `acr`，也会强制重新交互验证。
-- 仅有 `max_age` 而**没有** `acr_values` 时，会进入常规 `/sign-in` 流程，不强制任何保证等级——用户可用社交登录重新认证 (Authentication)，刷新 `auth_time` 但无 `acr`。如需同时保证新鲜度和 Logto 验证的保证等级，务必同时传递 **`acr_values` 和 `max_age`**。
+- `max_age` 检查的是 `auth_time`，**不是**令牌的 `exp`。刷新令牌不会重置 `auth_time`。
+- `max_age=0`（或 `prompt=login`）会强制用户重新进行交互式验证，即使会话已经持有请求的 `acr`。
+- **单独使用** `max_age` 而不使用 `acr_values`，会进入常规 `/sign-in` 流程，且不会强制任何保证级别——用户可以通过社交登录重新认证 (Authentication)，更新 `auth_time`，但不产生 `acr`。如果你的操作同时要求认证 (Authentication) 时效性和 Logto 验证的保证级别，务必同时发送 `acr_values` 和 `max_age`。
 
 ### 使用 `prompt=none` 静默检测差距 \{#silent-gap-detection-with-prompt-none}
 
-如需在不显示任何界面或提供绑定入口的情况下，检测用户当前 Logto 会话是否已满足保证等级和新鲜度要求，可结合 `prompt=none` 与 `acr_values`（及可选 `max_age`）：
+如需在不显示任何 UI 或提供注册选项的情况下，检查用户当前 Logto 会话是否已经满足保证级别和时效性要求，可将 `prompt=none` 与 `acr_values`（以及可选的 `max_age`）组合使用：
 
-- **已满足**：因 `prompt=none` 不允许界面，Logto 只要会话在 `max_age` 内满足 `acr_values` 中**任一**支持等级，就会发放授权码。
-- **已认证 (Authentication) 会话但未满足要求或已过期**：Logto 会带 `error=unmet_authentication_requirements` 重定向（优先于 `max_age` 错误）。
-- **无已认证 (Authentication) 会话**：Logto 会带 `error=login_required` 重定向。
+- **已满足**：由于 `prompt=none` 不允许显示 UI 以追求偏好顺序，若会话在 `max_age` 范围内满足 `acr_values` 中的**任意**受支持类别，Logto 就会签发授权码。
+- **存在已认证会话，但未满足要求或已过期**：Logto 会重定向并返回 `error=unmet_authentication_requirements`（优先于 `max_age` 错误）。
+- **不存在已认证会话**：Logto 会重定向并返回 `error=login_required`。
 
-### 授权 URL 与 SDK 示例 \{#authorization-url-and-sdk-examples}
+### 授权 URL 和 SDK 示例 \{#authorization-url-and-sdk-examples}
 
-请求最近 5 分钟（`300` 秒）内 MFA 的原始授权请求示例，针对受保护 API 资源：
+以下原始授权请求针对受保护的 API 资源，要求用户在最近 5 分钟（`300` 秒）内完成 MFA：
 
 ```http
 GET /oidc/auth?client_id=my-web-app
@@ -183,7 +185,7 @@ GET /oidc/auth?client_id=my-web-app
 Host: [tenant-id].logto.app
 ```
 
-在 Logto JavaScript / TypeScript SDK（如 `@logto/browser`、`@logto/react`、`@logto/vue` 或 `@logto/node`）中，通过 `extraParams` 传递 `acr_values` 和 `max_age`。在用户已登录的单页应用中，设置 `clearTokens: false`，以便用户放弃分级认证 (Step-up) 或遇到 OIDC 错误返回时，缓存令牌不会被清除：
+使用 Logto JavaScript / TypeScript SDK（例如 `@logto/browser`、`@logto/react`、`@logto/vue` 或 `@logto/node`）时，通过 `extraParams` 传递 `acr_values` 和 `max_age`。在用户已登录的单页应用程序中，将 `clearTokens` 设为 `false`，这样即使用户放弃步进验证或返回 OIDC 错误，缓存的令牌仍会保留：
 
 ```ts
 await signIn({
@@ -196,33 +198,33 @@ await signIn({
 });
 ```
 
-在回调路由中，调用 `handleSignInCallback()` 前先检查 `error`：
+在回调路由中，先检查 `error`，再调用 `handleSignInCallback()`：
 
 ```ts
 const params = new URLSearchParams(window.location.search);
 const error = params.get('error');
 
 if (error === 'unmet_authentication_requirements') {
-  // 用户无法达到请求的 ACR（或 prompt=none 检测到差距）。
-  // 可选择用更弱等级如 'urn:logto:acr:1fa' 重试，或展示说明。
+  // 用户无法达到请求的 ACR（或 prompt=none 检测到了差距）。
+  // 可选择使用较弱的类别（例如 'urn:logto:acr:1fa'）重试，或显示说明。
   return;
 }
 ```
 
-:::tip[为不同 API 资源分级认证 (Step-up)]
-认证 (Authentication) 上下文属于 Logto 会话，而不是单个 API 资源。带 `resource` 指示器请求分级认证 (Step-up) 时，会为该资源发放提升后的令牌（如未授权其权限会提示授权）。之前为其他 API 资源发放的令牌保持不变；每个资源服务器需自行校验所持令牌的 `acr` 和 `auth_time`。
+:::tip[针对不同 API 资源提升认证级别]
+认证 (Authentication) 上下文属于 Logto 会话，而非单个 API 资源。使用 `resource` 指示器 (Resource indicator) 请求步进验证，会为该资源签发提升后的令牌（如果尚未授予其权限，则会提示用户授权）。之前为其他 API 资源签发的令牌不会更改；每个资源服务器都会评估所收到令牌中的 `acr` 和 `auth_time`。
 :::
 
-## 在受保护资源服务器上发起挑战与校验 \{#challenge-and-validate-on-a-protected-resource-server}
+## 在受保护的资源服务器上发出 challenge 并进行验证 \{#challenge-and-validate-on-a-protected-resource-server}
 
-授权 (Authorization) 决策应在你的后端或受保护资源服务器上完成：
+授权 (Authorization) 决策应由你的后端或受保护的资源服务器执行：
 
-- 始终在资源服务器上校验**访问令牌**，不要校验 ID 令牌。
-- 浏览器应用应将访问令牌视为不透明。你的应用可从 ID 令牌读取 `acr` 和 `auth_time` 以协调界面状态，但**绝不可**依赖客户端解码做安全校验。
+- 始终在资源服务器上验证**访问令牌 (Access token)**，绝不要验证 ID 令牌。
+- 浏览器应用程序应将访问令牌 (Access token) 视为不透明内容。你的应用程序可以在发送请求前读取 ID 令牌中的 `acr` 和 `auth_time`，以协调 UI 状态，但绝不能依赖客户端解码来执行安全验证。
 
-### 返回 RFC 9470 挑战 \{#return-an-rfc-9470-challenge}
+### 返回 RFC 9470 challenge \{#return-an-rfc-9470-challenge}
 
-当访问令牌作为持有者令牌（签名、`iss`、`aud`、`exp`、`scope` 均有效）但缺少所需 `acr` 或超出 `max_age` 时，返回 `401 Unauthorized` 并带 [RFC 9470](https://www.rfc-editor.org/rfc/rfc9470.html) `WWW-Authenticate` 响应头：
+如果访问令牌 (Access token) 作为 bearer 令牌有效（签名、`iss`、`aud`、`exp` 和 `scope` 均有效），但缺少所需的 `acr` 或超出了你的 `max_age` 时限，则返回 `401 Unauthorized`，并附带 [RFC 9470](https://www.rfc-editor.org/rfc/rfc9470.html) `WWW-Authenticate` 标头：
 
 ```http
 HTTP/1.1 401 Unauthorized
@@ -232,11 +234,11 @@ WWW-Authenticate: Bearer error="insufficient_user_authentication",
   max_age="300"
 ```
 
-你的应用收到带 `error="insufficient_user_authentication"` 的 `401` 时，应解析 `WWW-Authenticate` 中的 `acr_values` 和 `max_age`，本地保存用户的待处理路由或意图，带这些参数触发 `signIn()`，并用新发放的访问令牌重试 API 调用一次。若回调后重试仍收到 `401`，应避免进入重试循环，不要再次发起分级认证 (Step-up)。
+当你的应用程序收到带有 `error="insufficient_user_authentication"` 的 `401` 时，从 `WWW-Authenticate` 中解析 `acr_values` 和 `max_age`，在本地保存用户待处理的路由或意图，使用这些参数触发 `signIn()`，然后使用新签发的访问令牌 (Access token) 重试一次 API 调用。如果回调后的重试请求仍然收到 `401`，则不要再次启动步进验证，以避免重试循环。
 
-### 校验 JWT 访问令牌 \{#validate-jwt-access-tokens}
+### 验证 JWT 访问令牌 \{#validate-jwt-access-tokens}
 
-请求了 API 资源指示器（`resource`）时，Logto 会发放包含 `acr`、`amr` 和 `auth_time` 的签名 JWT 访问令牌：
+请求 API 资源指示器 (Resource indicator)（`resource`）时，Logto 会签发包含 `acr`、`amr` 和 `auth_time` 的签名 JWT 访问令牌 (Access token)：
 
 ```json
 {
@@ -253,7 +255,7 @@ WWW-Authenticate: Bearer error="insufficient_user_authentication",
 }
 ```
 
-在[校验标准 JWT 声明](/authorization/validate-access-tokens)（签名、`iss`、`aud`、`exp`、`scope`）后，按满足关系校验 `acr`，并用你的策略比较 `auth_time`（不要用 `iat`）：
+[验证标准 JWT 声明](/authorization/validate-access-tokens)（使用 JWKS 验证签名，以及检查 `iss`、`aud`、`exp` 和 `scope`）后，根据满足关系验证 `acr`，并将 `auth_time`（而不是 `iat`）与策略进行比较：
 
 ```ts
 import { createRemoteJWKSet, jwtVerify } from 'jose';
@@ -307,9 +309,9 @@ export async function verifySensitiveRequest(
 }
 ```
 
-### 通过鉴权端点校验不透明访问令牌 (Opaque token) \{#validate-opaque-access-tokens-via-introspection}
+### 通过 introspection 验证不透明访问令牌 (Access token) \{#validate-opaque-access-tokens-via-introspection}
 
-未请求 API `resource` 时，Logto 会发放[不透明访问令牌 (Opaque token)](/concepts/opaque-token)。请通过 [RFC 7662](https://www.rfc-editor.org/rfc/rfc7662.html) 鉴权端点（`POST /oidc/token/introspection`，需客户端认证）校验；Logto 会在活跃响应顶层返回 `acr`、`amr` 和 `auth_time`：
+未请求 API `resource` 时，Logto 会签发[不透明访问令牌 (Opaque token)](/concepts/opaque-token)。通过客户端认证 (Authentication) 调用 [RFC 7662](https://www.rfc-editor.org/rfc/rfc7662.html) introspection 端点（`POST /oidc/token/introspection`）进行验证；对于有效响应，Logto 会在顶层返回 `acr`、`amr` 和 `auth_time`：
 
 ```bash
 curl -X POST https://[tenant-id].logto.app/oidc/token/introspection \
@@ -319,7 +321,7 @@ curl -X POST https://[tenant-id].logto.app/oidc/token/introspection \
   --data-urlencode "token_type_hint=access_token"
 ```
 
-鉴权响应示例：
+示例 introspection 响应：
 
 ```json
 {
@@ -337,47 +339,47 @@ curl -X POST https://[tenant-id].logto.app/oidc/token/introspection \
 }
 ```
 
-请先检查 `active === true`，再按上述方式校验 `acrSatisfies` 和 `auth_time`。
+先检查 `active === true`，然后应用上文相同的 `acrSatisfies` 和 `auth_time` 检查。
 
-### 自定义 JWT 的保留声明 \{#reserved-claims-in-custom-jwt}
+### Custom JWT 中的保留声明 \{#reserved-claims-in-custom-jwt}
 
-在用户访问令牌中，`acr`、`amr` 和 `auth_time` 为保留字段：[自定义访问令牌脚本](/developers/custom-token-claims/create-script)无法覆盖或添加这些字段，Logto 未推导出认证 (Authentication) 上下文时也不会添加。
+在用户访问令牌 (Access token) 中，`acr`、`amr` 和 `auth_time` 是保留声明：[自定义访问令牌脚本](/developers/custom-token-claims/create-script)无法覆盖它们，也无法在 Logto 未推导出认证 (Authentication) 上下文时添加它们。
 
-## 建立第一因子与绑定 MFA \{#establishing-a-first-factor-and-enrolling-mfa}
+## 建立第一因素并注册 MFA \{#establishing-a-first-factor-and-enrolling-mfa}
 
-被要求 `urn:logto:acr:1fa` 或 `urn:logto:acr:mfa` 的用户，可能尚未具备达到该等级所需的凭证——比如仅有密码但未绑定 MFA 的用户，或仅有社交登录、没有密码/主邮箱/主手机号/MFA 因子的用户。Logto 允许在**同一次登录或分级认证 (Step-up) 交互中**建立缺失的第一因子和绑定 MFA，前提是有严格的新鲜度校验，确保仅凭被盗会话 Cookie 无法绑定或建立任何内容：
+如果用户被要求达到 `urn:logto:acr:1fa` 或 `urn:logto:acr:mfa`，他们可能尚未拥有达到该类别所需的凭据——例如，从未注册 MFA 的密码用户，或没有密码、主要电子邮件 / 手机号验证码或 MFA 因素的纯社交登录用户。Logto 允许用户在同一次登录或步进交互中建立缺失的第一因素并注册 MFA，但会严格限制时效性前提，以确保仅窃取会话 Cookie 本身绝不会导致任何因素被注册或建立：
 
-- **绑定 MFA 因子**：仅在用户尚未绑定可达 `urn:logto:acr:mfa` 的 MFA 因子，且**仅在本次交互中已验证或建立 Logto 可验证的第一因子（`1fa` 或 `both` 等级）后**才可绑定。
-  - 会话中存储的 `acr` 或可信设备 Cookie 均不满足此条件。已登录但未绑定 MFA 的密码用户，需先在分级认证 (Step-up) 中重新输入密码，才能绑定 TOTP 或 WebAuthn 密钥（可选同时绑定备份码；备份码不能单独绑定）。
-- **建立第一因子**：仅在用户缺少可达目标等级的第一因子（如仅有社交登录请求 `1fa`，或仅有 TOTP 请求 `mfa`），且**仅在本次交互中有新鲜的主体证明时**才可建立：
-  - **现有会话分级认证 (Step-up)** 时，用户需用已绑定的社交或企业单点登录 (SSO) 连接器重新认证 (Authentication)（需在登录体验 (Experience) 启用）。若上游回调解析为其他用户或未绑定账户，Logto 会以 `403` 拒绝——不允许注册或绑定账户。
-  - 主体证明成功后，用户可建立租户启用的任一登录第一因子：密码（启用密码登录时）或已验证的主邮箱/手机号（启用邮箱/SMS 登录且有激活连接器时）。例如，社交用户用 Google 重新认证 (Authentication) 并设置密码，最终获得 `acr="urn:logto:acr:1fa"` 和 `amr=["fed", "pwd"]`。
-  - 若用户已有可用方式验证，则不会提供建立选项。
+- **注册 MFA 因素**：只有当用户没有能够达到 `urn:logto:acr:mfa` 的已注册 MFA 因素时才会提供，且**仅当用户已在当前交互中验证或建立 Logto 可验证的第一因素（`1fa` 或 `both` 类别）后**才会提供。
+  - 会话中存储的 `acr` 和受信任设备 Cookie 都不能满足这一条件。没有 MFA 的已登录密码用户必须先在步进验证中重新输入密码，然后才能绑定 TOTP 或 WebAuthn passkey（可同时注册备用码；备用码不能单独注册）。
+- **建立第一因素**：只有当用户缺少能够达到当前目标类别的第一因素时才会提供（例如，纯社交登录用户请求 `1fa` 时没有任何符合条件的方法，或请求 `mfa` 时只有 TOTP 这类 `mfa` 角色因素），并且**仅当当前交互中存在新鲜的主体证明时**才会提供：
+  - 在**现有会话的步进验证中**，用户需要通过 Sign-in Experience 中启用的、已关联社交或企业 SSO 连接器重新认证 (Authentication)，以证明主体身份。如果上游回调解析到其他用户或未关联账户，Logto 会返回 `403` 拒绝请求——不允许注册或关联账户。
+  - 主体证明成功后，用户可以建立租户为登录启用的任意第一因素：密码（启用密码登录时），或经过验证的主要电子邮件地址或手机号（启用电子邮件或短信登录，并配置了有效连接器时）。例如，纯社交登录用户通过 Google 重新认证 (Authentication) 并设置密码后，会得到 `acr="urn:logto:acr:1fa"` 和 `amr=["fed", "pwd"]`。
+  - 如果用户已有符合条件的验证方法，则绝不会提供建立新因素作为替代选项。
 
-Logto 视在交互中绑定/建立的凭证或 MFA 因子等同于已验证的，用户可立即完成分级认证 (Step-up)，无需再次验证刚设置的因子。用户在纯分级认证 (Step-up) 中建立新凭证或因子时，Logto 会发出 `User.Data.Updated` Webhook 事件。若租户未启用用户可验证、建立或绑定的任何方式（或用户无已绑定社交/SSO 连接器可证明主体），Logto 会以 `error=unmet_authentication_requirements` 结束交互。
+Logto 会将交互期间建立并绑定的凭据或 MFA 因素视同在交互期间验证过，因此用户完成步进验证后，不会再次被要求验证刚刚设置的因素。如果用户在纯步进验证期间建立了新凭据或因素，Logto 会发出 `User.Data.Updated` Webhook 事件。如果租户没有启用用户可以验证、建立或注册的任何方法（或者用户没有可用于证明主体身份的已关联社交 / SSO 连接器），Logto 会以 `error=unmet_authentication_requirements` 结束交互。
 
-## 账户 API 与账户中心 \{#account-api-and-account-center}
+## Account API 和 Account Center \{#account-api-and-account-center}
 
-### 账户 API 授权 (Authorization) 策略 \{#account-api-authorization-policy}
+### Account API 授权 (Authorization) 策略 \{#account-api-authorization-policy}
 
-敏感的 [账户 API](/end-user-flows/account-settings/by-account-api) 操作——如更新密码、主邮箱、主手机号或用户名，绑定/解绑社交身份，管理 MFA 因子和设置，管理个人访问令牌，查看/撤销活跃会话、应用授权和可信设备——要求：
+敏感的 [Account API](/end-user-flows/account-settings/by-account-api) 操作——例如更新密码、主要电子邮件、主要手机号或用户名，关联或移除社交身份，管理 MFA 因素和设置，管理个人访问令牌 (Access token)，以及查看或撤销活动会话、应用授权和受信任设备——需要满足以下条件：
 
-1. **一方应用访问**：第三方 OIDC 应用（`isThirdParty: true`）和 CIMD 客户端无法变更敏感账户 API 资源，也不会收到账户 API 分级认证 (Step-up) 挑战，即使带 `urn:logto:acr:mfa`。
-2. **最近身份验证 (Authentication)**，满足以下**任一**条件：
-   - **OIDC 认证 (Authentication) 上下文**：不透明访问令牌 (Opaque token) 携带 `acr` 满足 `urn:logto:acr:1fa`（`urn:logto:acr:1fa` 或 `urn:logto:acr:mfa`）**且** `now - auth_time <= maximumAuthenticationAgeInSeconds`（严格按 `auth_time`，不看 `iat`）。
-   - **验证记录（`logto-verification-id`）**：对于直接集成账户 API 的场景，Logto 仍接受通过 `POST /api/verifications/password` 或 `POST /api/verifications/verification-code` + `/verify` 创建的 10 分钟有效期验证记录 ID，放在 `logto-verification-id` 请求头。
+1. **第一方应用程序访问权限**：第三方 OIDC 应用程序（`isThirdParty: true`）和 Client ID Metadata Document (CIMD) 客户端不能修改敏感 Account API 资源，也无法接收 Account API 步进验证 challenge，即使持有 `urn:logto:acr:mfa` 也不行。
+2. **近期身份验证**，满足以下任一条件即可：
+   - **OIDC 认证 (Authentication) 上下文**：不透明访问令牌 (Opaque token) 携带满足 `urn:logto:acr:1fa` 的 `acr`（`urn:logto:acr:1fa` 或 `urn:logto:acr:mfa`），**并且** `now - auth_time <= maximumAuthenticationAgeInSeconds`（严格根据 `auth_time` 评估，而不是 `iat`）。
+   - **验证记录（`logto-verification-id`）**：对于直接集成 Account API 的场景，Logto 仍接受通过 `POST /api/verifications/password` 或 `POST /api/verifications/verification-code` + `/verify` 创建的有效且未过期的 10 分钟验证记录 ID，该 ID 位于 `logto-verification-id` 请求标头中。
 
-:::info[配置最近认证 (Authentication) 窗口]
-默认情况下，`maximumAuthenticationAgeInSeconds` 为**600 秒（10 分钟）**。你可在 <CloudLink to="/sign-in-experience/account-center">控制台 > 登录与账户 > 账户中心</CloudLink> 的**最近认证 (Authentication)** 下，或通过 Management API（`PATCH /api/account-center`，带 `maximumAuthenticationAgeInSeconds`）为每个租户配置，范围 1–120 分钟（60–7,200 秒）。
+:::info[配置近期认证 (Authentication) 时限]
+默认情况下，`maximumAuthenticationAgeInSeconds` 为 **600 秒（10 分钟）**。你可以在 <CloudLink to="/sign-in-experience/account-center">控制台 > 登录与账户 > Account Center</CloudLink> 的**近期认证 (Authentication)** 中按租户配置，范围为 **1 到 120 分钟（60–7,200 秒）**；也可以通过 Management API 配置（使用 `maximumAuthenticationAgeInSeconds` 执行 `PATCH /api/account-center`）。
 
-使用 OIDC 认证 (Authentication) 上下文时，用户只要刚用 Logto 可验证方式登录或注册，在此窗口内即可执行敏感账户 API 操作，无需单独验证。注意通过 Verification API 创建的 `logto-verification-id` 记录仍为固定 10 分钟 TTL，以保持兼容。
+在使用 OIDC 认证 (Authentication) 上下文时，刚刚通过 Logto 可验证方法登录或注册的用户，可以在此时限内执行敏感 Account API 操作，而无需单独进行验证。请注意，为保持向后兼容，通过 Verification API 创建的 `logto-verification-id` 记录仍具有固定的 10 分钟 TTL。
 :::
 
-账户 API 还保留初始密码例外：当前无密码、主邮箱或主手机号的用户，可通过 `POST /api/my-account/password` 设置初始密码，无需最近身份验证 (Authentication)。通过账户 API 设置密码不会更新 OIDC 会话的 `acr`，也不会授权后续敏感操作。
+Account API 还保留了设置初始密码的例外情况：目前没有密码、主要电子邮件或主要手机号的用户，无需近期身份验证即可通过 `POST /api/my-account/password` 设置初始密码。通过 Account API 设置密码不会更新 OIDC 会话的 `acr`，也不会授权后续敏感操作。
 
-### 账户 API `WWW-Authenticate` 挑战 \{#account-api-www-authenticate-challenge}
+### Account API `WWW-Authenticate` challenge \{#account-api-www-authenticate-challenge}
 
-当一方账户 API 请求既无新鲜的 `urn:logto:acr:1fa` 访问令牌，也无有效 `logto-verification-id` 请求头时，Logto 会返回 `401 Unauthorized`，保留现有 JSON 错误体以兼容，并附带租户配置的 `max_age` 的 RFC 9470 `WWW-Authenticate` 响应头：
+当第一方 Account API 请求既没有新鲜的 `urn:logto:acr:1fa` 访问令牌 (Access token)，也没有有效的 `logto-verification-id` 标头时，Logto 会返回 `401 Unauthorized`，保留现有 JSON 错误正文以确保兼容性，并添加包含租户配置的 `max_age` 的 RFC 9470 `WWW-Authenticate` 标头：
 
 ```http
 HTTP/1.1 401 Unauthorized
@@ -390,19 +392,21 @@ Content-Type: application/json
 }
 ```
 
-### 预置账户中心 \{#prebuilt-account-center}
+### 预构建 Account Center \{#prebuilt-account-center}
 
-[预置账户中心 UI](/end-user-flows/account-settings/by-account-center-ui)（`/account/*`）仅使用 OIDC 分级认证 (Step-up authentication)，不会创建 `logto-verification-id` 权限记录：
+[预构建的 Account Center UI](/end-user-flows/account-settings/by-account-center-ui)（`/account/*`）只使用 OIDC 步进式认证，不会创建 `logto-verification-id` 权限记录：
 
-- 它会在本地 ID 令牌上检查 `acr` 和 `auth_time`，在敏感内联操作或多步子页面前主动发起分级认证 (Step-up)，当登录不满足 `urn:logto:acr:1fa` 或已过期时，也会作为后备处理账户 API 的 RFC 9470 `401` 挑战。
-- 分级认证 (Step-up) 完成后，账户中心会替换令牌集，并最多恢复一次待处理操作。
+- 它会检查本地 ID 令牌中的 `acr` 和 `auth_time`；如果登录会话缺少 `urn:logto:acr:1fa` 或认证 (Authentication) 已过期，就会在敏感的内联操作或多步骤子页面之前主动启动步进验证，并会将 Account API 返回的 RFC 9470 `401` challenge 作为备用处理方式。
+- 步进验证完成后，Account Center 会替换令牌集，并最多恢复一次待处理操作。
 
 ## 相关资源 \{#related-resources}
 
 <Url href="/end-user-flows/mfa">多因素认证 (MFA)</Url>
-<Url href="/authorization/validate-access-tokens">如何在 API 服务或后端校验访问令牌</Url>
-<Url href="/concepts/opaque-token">不透明令牌 (Opaque token) 与鉴权</Url>
-<Url href="/end-user-flows/account-settings/by-account-api">通过账户 API 管理账户设置</Url>
+<Url href="/authorization/validate-access-tokens">
+  如何在 API 服务或后端中验证访问令牌 (Access token)
+</Url>
+<Url href="/concepts/opaque-token">不透明令牌 (Opaque token) 和 introspection</Url>
+<Url href="/end-user-flows/account-settings/by-account-api">通过 Account API 管理账户设置</Url>
 <Url href="/end-user-flows/account-settings/by-account-center-ui">
-  通过预置账户中心 UI 管理账户设置
+  通过预构建的 Account Center UI 管理账户设置
 </Url>
