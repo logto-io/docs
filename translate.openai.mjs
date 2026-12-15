@@ -133,7 +133,6 @@ export class OpenAiTranslate {
           content,
         },
       ],
-      temperature: 0.1,
       stream: true,
     });
 
