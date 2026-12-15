@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 
 import { ESLint } from 'eslint';
+import { execa } from 'execa';
 
 import {
   normalizeTranslatedMdx,
@@ -18,6 +21,29 @@ const broken = `<CloudLink to="/user">
 `;
 const lint = new ESLint();
 const autofix = new ESLint({ fix: true });
+
+test('only syncs heading IDs when the translated heading structure matches', async (t) => {
+  const cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'heading-ids-'));
+  t.after(async () => fs.rm(cwd, { recursive: true, force: true }));
+  const source = path.join(cwd, 'docs/request.mdx');
+  const target = path.join(cwd, 'i18n/fr/docusaurus-plugin-content-docs/current/request.mdx');
+  await fs.mkdir(path.dirname(source), { recursive: true });
+  await fs.mkdir(path.dirname(target), { recursive: true });
+  await fs.writeFile(source, '## Delivery\n### Order\n## Events\n');
+
+  const stale = '## Livraison\n## Événements \\{#events}\n';
+  const matching = '## Livraison\n### Ordre\n## Événements\n';
+  const wrongLevel = matching.replace('###', '##');
+  for (const [input, expected] of [
+    [stale, stale],
+    [wrongLevel, wrongLevel],
+    [matching, '## Livraison \\{#delivery}\n### Ordre \\{#order}\n## Événements \\{#events}\n'],
+  ]) {
+    await fs.writeFile(target, input);
+    await execa(process.execPath, [path.resolve('write-heading-ids.mjs')], { cwd });
+    assert.equal(await fs.readFile(target, 'utf8'), expected);
+  }
+});
 
 test('PR 1495: repairs both paragraph and list components through the complete autofix cycle', async () => {
   const [original] = await lint.lintText(broken, { filePath });

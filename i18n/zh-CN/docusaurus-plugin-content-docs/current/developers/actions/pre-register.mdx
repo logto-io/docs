@@ -1,0 +1,180 @@
+---
+id: pre-register
+title: 预注册
+sidebar_label: 预注册
+sidebar_position: 5
+---
+
+# 预注册
+
+预注册操作决定新用户是否可以注册。它在 Logto 创建用户之前立即运行，因此被拒绝的注册不会留下任何用户。一个典型的用法是在账户尚未存在时，使用外部验证服务（如 ZeroBounce）检查电子邮件地址。
+
+:::note
+在自托管的 Logto OSS 中，预注册操作需要 v1.47.0 或更高版本。
+:::
+
+## 运行时机 \{#when-it-runs}
+
+该操作在 Experience API 的 `Register` 交互过程中运行，在 Logto 自身的检查通过之后：注册设置、[电子邮件允许列表和阻止列表](/security/blocklist)、验证码，以及所需的资料字段。如果用户还需要填写必填字段，操作只会在他们完成后才运行，因此事件始终携带最终的资料。
+
+它覆盖了用户通过登录体验注册的所有方式：
+
+- 电子邮件或手机号验证码
+- 用户名和密码
+- 首次使用社交连接器登录
+- 首次使用企业单点登录 (SSO) 登录
+- [魔法链接（一次性令牌）](/end-user-flows/one-time-token)
+
+在以下情况下不会运行：
+
+- 已有用户登录。
+- [首次因子验证后](/developers/actions/post-first-factor-verification) 操作在密码登录时返回 `createUser`。
+- 管理员在控制台或通过 Management API 创建用户。
+- 用户通过已废弃的 Interaction API（`/api/interaction`）注册。
+
+## 事件负载 \{#event-payload}
+
+`event` 的结构如下：
+
+```ts
+type PreRegisterEvent = {
+  key: 'action.preRegister';
+  interactionEvent: 'Register';
+  verificationTypes: string[];
+  user: PreRegisterUser;
+  applicationId?: string;
+  request: {
+    ip?: string;
+    userAgent?: string;
+  };
+};
+
+type PreRegisterUser = {
+  username?: string | null;
+  primaryEmail?: string | null;
+  primaryPhone?: string | null;
+  name?: string | null;
+  avatar?: string | null;
+  profile?: Record<string, unknown>;
+  customData?: Record<string, unknown>;
+  // 当用户通过社交连接器注册时存在。
+  socialIdentity?: {
+    target: string;
+    userInfo: {
+      id: string;
+      email?: string;
+      phone?: string;
+      name?: string;
+      avatar?: string;
+    };
+  };
+  // 当用户通过企业单点登录 (SSO) 注册时存在。
+  enterpriseSsoIdentity?: {
+    ssoConnectorId: string;
+    issuer: string;
+    identityId: string;
+  };
+};
+```
+
+| 字段                | 说明                                                                                                                                                      |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `verificationTypes` | 用户在本次交互中完成的验证类型，如 `EmailVerificationCode`、`PhoneVerificationCode`、`NewPasswordIdentity`、`Social`、`EnterpriseSso` 或 `OneTimeToken`。 |
+| `user`              | Logto 即将创建的用户资料。没有 `id`，因为用户尚未存在。                                                                                                   |
+| `applicationId`     | 用户注册所用的应用程序（如已知）。                                                                                                                        |
+| `request`           | 注册请求的 IP 地址和用户代理。                                                                                                                            |
+
+事件永远不会包含用户的密码或其哈希值。社交和企业单点登录 (SSO) 身份不会包含身份提供商返回的原始数据。
+
+:::note
+事件包含尚未成为你用户的个人数据，如电子邮件地址和 IP 地址。如果你的脚本将其发送到外部服务，请确保你的隐私政策涵盖了该处理过程。
+:::
+
+## 结果 \{#result}
+
+返回以下结果之一：
+
+```ts
+type PreRegisterResult =
+  | { action: 'allow' }
+  | {
+      action: 'deny';
+      // 显示给终端用户的纯文本，最多 256 个字符。超长消息会导致结果无效。
+      message?: string;
+    };
+```
+
+| 脚本结果                                           | Logto 的行为                                                  |
+| -------------------------------------------------- | ------------------------------------------------------------- |
+| `undefined`、`null`、`{}` 或 `{ action: 'allow' }` | 创建用户并继续注册流程。                                      |
+| `{ action: 'deny', message? }`                     | 以 `action.registration_denied` 停止注册。不会创建用户。      |
+| 其他任何值                                         | 即使在 `allow` 错误策略下，也会以 `action.general` 停止注册。 |
+
+### 拒绝时用户看到的内容 \{#what-the-user-sees-when-you-deny}
+
+Logto 的登录体验会在对话框中显示 `message`。如果没有 `message`，则显示本地化的默认消息“Your registration was declined.”。请为终端用户编写消息，不要包含如验证服务响应等内部细节。
+
+如果你基于 Experience API 构建自己的登录界面，原本会创建用户的 `POST /api/experience/identification` 请求会以 HTTP `422` 失败：
+
+```json
+{
+  "code": "action.registration_denied",
+  "message": "Your registration was declined.",
+  "data": {
+    "message": "Please sign up with a valid email address."
+  }
+}
+```
+
+`message` 是本地化的默认消息，`data.message` 是脚本返回的消息（如有）。
+
+## 邮箱验证示例 \{#email-validation-example}
+
+本示例使用 [ZeroBounce 验证 API](https://www.zerobounce.net/docs/email-validation-api-quickstart/) 检查电子邮件地址，并拒绝被判定为不可投递或高风险的地址。将 API 密钥以 `ZEROBOUNCE_API_KEY` 存储在操作的环境变量中。
+
+```js
+const runAction = async ({ event, environmentVariables = {} }) => {
+  const email = event.user.primaryEmail;
+
+  // 允许被邀请用户和没有邮箱地址的注册通过。
+  if (!email || event.verificationTypes.includes('OneTimeToken')) {
+    return;
+  }
+
+  const query = new URLSearchParams({
+    api_key: environmentVariables.ZEROBOUNCE_API_KEY,
+    email,
+    ip_address: event.request.ip ?? '',
+  });
+  const response = await fetch(`https://api.zerobounce.net/v2/validate?${query}`);
+
+  if (!response.ok) {
+    throw new Error(`ZeroBounce returned ${response.status}`);
+  }
+
+  const result = await response.json();
+
+  if (result.error) {
+    throw new Error('ZeroBounce validation failed');
+  }
+
+  if (['invalid', 'spamtrap', 'abuse', 'do_not_mail'].includes(result.status)) {
+    return { action: 'deny', message: 'Please sign up with a valid email address.' };
+  }
+};
+```
+
+像 `catch-all` 和 `unknown` 这样的状态在这里是允许的，因为 ZeroBounce 也无法确认。注意，`do_not_mail` 还包括可投递的基于角色的地址，如 `sales@`、`info@` 和 `contact@`（`sub_status: 'role_based'`）；如果你希望团队可以用共享邮箱注册，可以检查 `result.sub_status`。请根据你的容忍度调整列表。
+
+## 失败行为 \{#failure-behavior}
+
+**脚本出错时的处理** 设置决定了当脚本抛出异常、请求失败或超时时的行为：
+
+- `block`（默认）：注册以 `action.general` 失败，不会创建用户。
+- `allow`：注册会像操作允许一样继续。
+
+外部验证服务会为每次注册增加响应时间，服务中断或响应缓慢会导致脚本错误。如果你希望在服务不可用时仍允许注册，请选择 `allow`；如果必须通过验证才能创建账户，请选择 `block`。
+
+## 监控执行情况 \{#monitor-executions}
+
+每次运行都会创建一个 `Action.PreRegister` [审计日志](/developers/audit-logs) 事件。为了显示评估了哪个注册，它会保留交互事件、验证类型、应用程序 ID、用户的 `username`、`primaryEmail` 和 `primaryPhone` 以及决策。不会复制其余资料、事件的 `request` 字段或脚本返回的拒绝消息。和所有审计日志一样，它会记录请求的 IP 地址和用户代理。

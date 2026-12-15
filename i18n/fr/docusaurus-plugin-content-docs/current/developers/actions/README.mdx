@@ -10,21 +10,22 @@ Les actions sont utiles lorsque la décision doit être prise à l’intérieur 
 
 - La migration des utilisateurs et des mots de passe depuis un système d’identité hérité lors de leur première connexion.
 - L’actualisation du profil utilisateur ou des données spécifiques à l’application avant que Logto ne termine une connexion.
+- Le filtrage des nouvelles inscriptions, comme la validation d’une adresse e-mail via un service externe, avant la création de l’utilisateur.
 - L’appel à un service externe et l’application de son résultat à l’utilisateur Logto.
 
 :::note
-Les actions sont disponibles dans les offres Logto Cloud Enterprise et dans Logto OSS auto-hébergé (v1.43.0 et versions ultérieures).
+Les Actions sont disponibles dans les offres Logto Cloud Enterprise et dans Logto OSS auto-hébergé (v1.43.0 et versions ultérieures).
 :::
 
 :::warning
 Les scripts d’action peuvent affecter l’authentification et modifier les données utilisateur. Seuls des administrateurs de confiance doivent être autorisés à les consulter, créer, modifier, tester, activer ou supprimer.
 
-Dans les déploiements auto-hébergés, les scripts d’action s’exécutent dans le processus serveur Logto avec ses privilèges. Accorder l’accès à l’édition ou au test de scripts équivaut à accorder l’exécution de code sur l’hôte Logto, donc la Console d’administration ne doit pas être partagée avec des utilisateurs non fiables. Considérez les scripts comme du code serveur de confiance ; l’environnement d’exécution limite le temps et la mémoire d’un script, mais il ne constitue pas une barrière de sécurité pour du code non fiable.
+Dans les déploiements auto-hébergés, les scripts d’action s’exécutent dans le processus serveur Logto avec ses privilèges. Accorder l’accès à l’édition ou au test des scripts équivaut à accorder l’exécution de code sur l’hôte Logto, donc la Console d’administration ne doit pas être partagée avec des utilisateurs non fiables. Considérez les scripts comme du code serveur de confiance ; le runtime limite le temps et la mémoire d’un script, mais ce n’est pas une frontière de sécurité pour du code non fiable.
 :::
 
-## Comment les Actions s’intègrent dans la connexion \{#how-actions-fit-into-sign-in}
+## Comment les Actions s’intègrent dans la connexion et l’inscription \{#how-actions-fit-into-sign-in}
 
-Logto propose actuellement deux types d’actions :
+Logto propose actuellement trois types d’actions. Deux d’entre elles s’exécutent lors de la connexion :
 
 ```mermaid
 flowchart LR
@@ -34,17 +35,29 @@ flowchart LR
   C -->|"Identifiants acceptés"| D["Créer ou mettre à jour l’utilisateur et enregistrer le mot de passe local"]
   C -->|"Refusé ou échec"| X["Rejeter les identifiants invalides"]
   D --> E
-  E --> F["Compléter la MFA (si nécessaire)"]
+  E --> F["Compléter MFA (si requis)"]
   F --> G["Action post-connexion"]
   G --> H["Terminer la connexion et émettre les jetons"]
 ```
 
-| Type d’action                                                                              | Quand elle s’exécute                                                                                                                                                           | Ce qu’elle peut faire                                                                                                                                        |
-| ------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| [Post-vérification du premier facteur](/developers/actions/post-first-factor-verification) | Lors d’une connexion par mot de passe, uniquement après l’échec de la vérification du mot de passe local par Logto. Elle ne s’exécute pas si le mot de passe local est valide. | Vérifier les identifiants soumis auprès d’un système hérité, puis créer ou mettre à jour un utilisateur Logto et migrer le mot de passe et les facteurs MFA. |
-| [Post-connexion](/developers/actions/post-sign-in)                                         | Après que l’utilisateur a complété tous les facteurs d’authentification, y compris la MFA si nécessaire, et avant que Logto ne termine la connexion et n’émette les jetons.    | Mettre à jour et enrichir l’utilisateur Logto existant en utilisant le contexte final de connexion.                                                          |
+La troisième s’exécute lors de l’inscription, avant la création de l’utilisateur :
 
-Les deux types d’actions ne s’exécutent que pour les interactions `SignIn` dans l’Experience API. La post-vérification du premier facteur s’applique uniquement à la connexion par mot de passe ; la post-connexion est indépendante de la méthode d’authentification.
+```mermaid
+flowchart LR
+  A["Tentative d’inscription"] --> B["Les vérifications d’inscription de Logto sont validées"]
+  B --> C["Action pré-inscription"]
+  C -->|"Autorisé"| D["Créer l’utilisateur"]
+  C -->|"Refusé"| X["Rejeter l’inscription"]
+  D --> E["Continuer l’inscription"]
+```
+
+| Type d’action                                                                        | Quand elle s’exécute                                                                                                                                                      | Ce qu’elle peut faire                                                                                                                                        |
+| ------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| [Post first-factor verification](/developers/actions/post-first-factor-verification) | Lors d’une connexion par mot de passe, uniquement après l’échec de la vérification du mot de passe local par Logto. Ne s’exécute pas si le mot de passe local est valide. | Vérifier les identifiants soumis auprès d’un système hérité, puis créer ou mettre à jour un utilisateur Logto et migrer le mot de passe et les facteurs MFA. |
+| [Post sign-in](/developers/actions/post-sign-in)                                     | Après que l’utilisateur a complété tous les facteurs d’authentification, y compris MFA si requis, et avant que Logto ne termine la connexion et n’émette les jetons.      | Mettre à jour et enrichir l’utilisateur Logto existant en utilisant le contexte final de connexion.                                                          |
+| [Pre-register](/developers/actions/pre-register)                                     | Lors d’une inscription, après la validation des vérifications d’inscription de Logto et juste avant la création de l’utilisateur.                                         | Autoriser ou refuser l’inscription, par exemple après validation de l’adresse e-mail via un service externe.                                                 |
+
+Post first-factor verification et Post sign-in ne s’exécutent que pour les interactions `SignIn` dans l’Experience API, et Pre-register uniquement pour les interactions `Register`. Post first-factor verification s’applique uniquement à la connexion par mot de passe ; Post sign-in et Pre-register sont indépendants de la méthode d’authentification.
 
 ## Modèle de script \{#script-model}
 
@@ -57,12 +70,12 @@ const runAction = async ({ event, environmentVariables = {} }) => {
 };
 ```
 
-La charge utile contient :
+Le payload contient :
 
 - `event` : L’événement d’authentification en production. Sa structure dépend du type d’action.
-- `environmentVariables` : Les valeurs de chaîne configurées pour cette action. Ces valeurs sont transmises via la charge utile de la fonction ; elles ne sont pas disponibles via `process.env`.
+- `environmentVariables` : Les valeurs de chaîne configurées pour cette action. Ces valeurs sont transmises via le payload de la fonction ; elles ne sont pas disponibles via `process.env`.
 
-L’éditeur fournit des informations de type, mais le script enregistré est exécuté en JavaScript. Le script peut être asynchrone et utiliser ces APIs Web standard à la fois dans Logto Cloud et Logto auto-hébergé :
+L’éditeur fournit des informations de type, mais le script enregistré est exécuté en JavaScript. Le script peut être asynchrone et utiliser ces API Web standard dans Logto Cloud comme dans Logto auto-hébergé :
 
 - `fetch`, `Request`, `Response` et `Headers`
 - Web Crypto via `crypto` et `crypto.subtle`
@@ -71,24 +84,25 @@ L’éditeur fournit des informations de type, mais le script enregistré est ex
 
 Les scripts ne peuvent pas importer de packages. Évitez les globales et modules spécifiques à Node.js car ils ne sont pas portables entre Logto auto-hébergé et Logto Cloud et ne font pas partie du contrat de script pris en charge.
 
-Le résultat pris en charge est différent pour chaque type d’action ; consultez la page de référence correspondante avant d’activer une Action.
+Le résultat pris en charge diffère selon le type d’action ; consultez la page de référence correspondante avant d’activer une Action.
 
 ## Actions et Webhooks \{#actions-and-webhooks}
 
-Les actions et les [Webhooks](/developers/webhooks) ont des objectifs différents :
+Les Actions et les [Webhooks](/developers/webhooks) ont des objectifs différents :
 
-|                                                 | Actions                                                                    | Webhooks                                                                   |
-| ----------------------------------------------- | -------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
-| Exécution                                       | Synchrone et intégrée à l’authentification                                 | Asynchrone et hors de la requête d’authentification                        |
-| Peut affecter le flux d’authentification actuel | Oui                                                                        | Non                                                                        |
-| Peut modifier un utilisateur via son résultat   | Oui, via le patch utilisateur pris en charge                               | Pas directement ; le récepteur peut appeler le Management API séparément   |
-| Couverture des événements                       | Points d’authentification sélectionnés                                     | Un large ensemble d’événements d’interaction et de modification de données |
-| Usage typique                                   | Migration d’identifiants, enrichissement du profil avant émission de jeton | Notifications, synchronisation descendante, analytique                     |
+|                                                 | Actions                                                                                               | Webhooks                                                                   |
+| ----------------------------------------------- | ----------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| Exécution                                       | Synchrone et en ligne avec l’authentification                                                         | Asynchrone et hors de la requête d’authentification                        |
+| Peut affecter le flux d’authentification actuel | Oui                                                                                                   | Non                                                                        |
+| Peut modifier un utilisateur via son résultat   | Oui, pour les Actions de connexion, via le patch utilisateur pris en charge                           | Pas directement ; le récepteur peut appeler le Management API séparément   |
+| Couverture des événements                       | Points d’authentification sélectionnés                                                                | Un large ensemble d’événements d’interaction et de modification de données |
+| Usage typique                                   | Migration d’identifiants, enrichissement du profil avant émission du jeton, filtrage des inscriptions | Notifications, synchronisation descendante, analytique                     |
 
 Gardez le travail asynchrone dans les Webhooks. Utilisez une Action uniquement lorsque Logto a besoin du résultat avant que l’authentification puisse continuer.
 
 ## Prochaines étapes \{#next-steps}
 
 - [Configurer et tester les Actions](/developers/actions/configure-and-test-actions)
-- [Migrer les utilisateurs lors de la connexion par mot de passe](/developers/actions/post-first-factor-verification)
+- [Migrer des utilisateurs lors de la connexion par mot de passe](/developers/actions/post-first-factor-verification)
 - [Enrichir un utilisateur après la connexion](/developers/actions/post-sign-in)
+- [Filtrer les inscriptions avant la création de l’utilisateur](/developers/actions/pre-register)
