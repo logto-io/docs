@@ -11,6 +11,7 @@ import { load } from 'js-yaml';
 import {
   normalizeTranslatedMdx,
   normalizeTranslatedMdxAfterAutofix,
+  restoreDocumentId,
 } from './translate.normalize.mjs';
 import { prepareTranslatedMdx } from './translate.validate.mjs';
 
@@ -22,6 +23,17 @@ const broken = `<CloudLink to="/user">
 `;
 const lint = new ESLint();
 const autofix = new ESLint({ fix: true });
+
+test('preserves the source document ID without replacing translated titles or example IDs', () => {
+  const source = '---\nid: built-in-email-service\ntitle: Email service\n---\n';
+  const body = '\n```yaml\nid: example\n```\n';
+  const translated = `---\nid: 내장-이메일-서비스\ntitle: 이메일 서비스\n---\n${body}`;
+  const expected = translated.replace('내장-이메일-서비스', 'built-in-email-service');
+  assert.equal(restoreDocumentId(source, translated), expected);
+  assert.equal(restoreDocumentId(source, expected), expected);
+  assert.equal(restoreDocumentId(source, body), body);
+  assert.equal(restoreDocumentId(body, translated), translated);
+});
 
 test('quotes translated front matter starting with inline code without touching the body', async () => {
   const description = '`acr_values` と `max_age` を使って "MFA" を要求します。';
