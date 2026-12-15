@@ -20,11 +20,11 @@ If you use [Bring your UI](/customization/bring-your-ui/), the built-in CAPTCHA 
 
 Follow these steps to activate CAPTCHA for your user flows (identifier sign-in, password sign-in, registration, and password recovery):
 
-1. **Navigate to settings**: Go to **Console > Security > Bot protection**.
-2. **Select provider**: Choose your preferred CAPTCHA provider (e.g., Google reCAPTCHA Enterprise or Cloudflare Turnstile).
+1. **Navigate to settings**: Go to **Console > Security > CAPTCHA** and click **Add CAPTCHA**.
+2. **Select provider**: Choose your preferred CAPTCHA provider and click **Next**.
 3. **Configuration**: Follow the instructions on the left side of the page to configure the selected CAPTCHA provider.
-4. **Save**: Click **Save and done** to apply your settings.
-5. **(Optional) Enable CAPTCHA**: CAPTCHA will automatically be enabled on the security page once a provider is configured. However, you can manually verify or adjust settings as needed.
+4. **Save**: Click **Save and Done** to apply your settings.
+5. **Enable CAPTCHA**: Return to **Security > CAPTCHA**, turn on **Enable CAPTCHA**, and save your changes.
 
 ## Previewing CAPTCHA integration {#previewing-captcha-integration}
 
@@ -33,7 +33,7 @@ You have two options to preview and test CAPTCHA integration:
 1. **Use your application**: Navigate to your application's sign-in, registration, or password recovery pages and attempt the respective user actions.
 2. **Demo app**: Go to **Get started** and use the provided demo application to test CAPTCHA functionality.
 
-Ensure the CAPTCHA challenge appears as expected in either option.
+Some providers, such as [FCaptcha](/security/captcha/fcaptcha), run without a visible challenge. Check **Console > [Audit logs](/developers/audit-logs)** for a successful **Create CAPTCHA verification** event.
 
 ## Supported providers {#supported-providers}
 
@@ -44,3 +44,4 @@ Currently, we support:
 - **[GeeTest](/security/captcha/geetest)**
 - **[Friendly Captcha](/security/captcha/friendly-captcha)**
 - **[Cap](/security/captcha/cap)**
+- **[FCaptcha](/security/captcha/fcaptcha)**
