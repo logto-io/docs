@@ -10,21 +10,22 @@ As actions são úteis quando a decisão precisa acontecer dentro do fluxo de au
 
 - Migrar usuários e senhas de um sistema de identidade legado quando eles fazem login pela primeira vez.
 - Atualizar o perfil do usuário ou dados específicos do aplicativo antes que o Logto conclua um login.
+- Filtrar novos cadastros, como validar um endereço de e-mail com um serviço externo, antes que o usuário seja criado.
 - Chamar um serviço externo e aplicar seu resultado ao usuário Logto.
 
 :::note
-As actions estão disponíveis nos planos Enterprise do Logto Cloud e no Logto OSS auto-hospedado (v1.43.0 e posteriores).
+As Actions estão disponíveis nos planos Enterprise do Logto Cloud e no Logto OSS auto-hospedado (v1.43.0 e posteriores).
 :::
 
 :::warning
-Scripts de action podem afetar a autenticação e modificar dados do usuário. Apenas administradores confiáveis devem ter permissão para visualizar, criar, editar, testar, habilitar ou excluir esses scripts.
+Scripts de Action podem afetar a autenticação e modificar dados do usuário. Apenas administradores confiáveis devem ter permissão para visualizar, criar, editar, testar, habilitar ou excluir esses scripts.
 
-Em implantações auto-hospedadas, scripts de action são executados dentro do processo do servidor Logto com seus privilégios. Conceder acesso para editar ou testar scripts é equivalente a conceder execução de código no host do Logto, portanto, o Console de Administração não deve ser compartilhado com usuários não confiáveis. Trate scripts como código confiável do lado do servidor; o tempo de execução limita o tempo e a memória do script, mas não é uma barreira de segurança para código não confiável.
+Em implantações auto-hospedadas, scripts de Action são executados dentro do processo do servidor Logto com seus privilégios. Conceder acesso para editar ou testar scripts equivale a conceder execução de código no host do Logto, portanto o Admin Console não deve ser compartilhado com usuários não confiáveis. Trate scripts como código confiável do lado do servidor; o tempo de execução limita o tempo e a memória do script, mas não é uma barreira de segurança para código não confiável.
 :::
 
-## Como as Actions se encaixam no login \{#how-actions-fit-into-sign-in}
+## Como as Actions se encaixam no login e cadastro \{#how-actions-fit-into-sign-in}
 
-O Logto atualmente fornece dois tipos de action:
+O Logto atualmente fornece três tipos de action. Dois deles são executados durante o login:
 
 ```mermaid
 flowchart LR
@@ -39,12 +40,24 @@ flowchart LR
   G --> H["Concluir login e emitir tokens"]
 ```
 
+O terceiro é executado durante o cadastro, antes do usuário ser criado:
+
+```mermaid
+flowchart LR
+  A["Tentativa de cadastro"] --> B["Verificações de cadastro do Logto aprovadas"]
+  B --> C["Action pré-cadastro"]
+  C -->|"Permitido"| D["Criar usuário"]
+  C -->|"Negado"| X["Rejeitar cadastro"]
+  D --> E["Continuar cadastro"]
+```
+
 | Tipo de action                                                                          | Quando é executada                                                                                                                            | O que pode fazer                                                                                                                      |
 | --------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| [Pós-verificação do primeiro fator](/developers/actions/post-first-factor-verification) | Durante um login por senha, somente após a verificação da senha local do Logto falhar. Não é executada quando a senha local é válida.         | Verificar as credenciais enviadas em um sistema legado, depois criar ou atualizar um usuário Logto e migrar a senha e fatores de MFA. |
+| [Pós-verificação do primeiro fator](/developers/actions/post-first-factor-verification) | Durante um login com senha, somente após a verificação da senha local do Logto falhar. Não é executada quando a senha local é válida.         | Verificar as credenciais enviadas em um sistema legado, depois criar ou atualizar um usuário Logto e migrar a senha e fatores de MFA. |
 | [Pós-login](/developers/actions/post-sign-in)                                           | Após o usuário concluir todos os fatores de autenticação, incluindo MFA quando necessário, e antes do Logto concluir o login e emitir tokens. | Atualizar e enriquecer o usuário Logto existente usando o contexto final do login.                                                    |
+| [Pré-cadastro](/developers/actions/pre-register)                                        | Durante um cadastro, após as verificações do próprio Logto serem aprovadas e antes do usuário ser criado.                                     | Permitir ou negar o cadastro, por exemplo, após validar o endereço de e-mail com um serviço externo.                                  |
 
-Ambos os tipos de action são executados apenas para interações `SignIn` na Experience API. A pós-verificação do primeiro fator se aplica apenas ao login por senha; a pós-login é independente do método de autenticação.
+Pós-verificação do primeiro fator e Pós-login são executadas apenas para interações `SignIn` na Experience API, e Pré-cadastro é executada apenas para interações `Register`. Pós-verificação do primeiro fator se aplica apenas ao login com senha; Pós-login e Pré-cadastro são independentes do método de autenticação.
 
 ## Modelo de script \{#script-model}
 
@@ -69,7 +82,7 @@ O editor fornece informações de tipo, mas o script salvo é executado como Jav
 - `TextEncoder` e `TextDecoder`
 - `URL` e `URLSearchParams`
 
-Os scripts não podem importar pacotes. Evite globais e módulos específicos do Node.js, pois não são portáveis entre o Logto auto-hospedado e o Logto Cloud e não fazem parte do contrato suportado para scripts.
+Os scripts não podem importar pacotes. Evite globais e módulos específicos do Node.js, pois não são portáveis entre Logto auto-hospedado e Logto Cloud e não fazem parte do contrato de script suportado.
 
 O resultado suportado é diferente para cada tipo de action; consulte a página de referência correspondente antes de habilitar uma Action.
 
@@ -77,18 +90,19 @@ O resultado suportado é diferente para cada tipo de action; consulte a página 
 
 Actions e [Webhooks](/developers/webhooks) têm propósitos diferentes:
 
-|                                           | Actions                                                     | Webhooks                                                               |
-| ----------------------------------------- | ----------------------------------------------------------- | ---------------------------------------------------------------------- |
-| Execução                                  | Síncrona e em linha com a autenticação                      | Assíncrona e fora da solicitação de autenticação                       |
-| Pode afetar o fluxo de autenticação atual | Sim                                                         | Não                                                                    |
-| Pode modificar um usuário pelo resultado  | Sim, usando o patch de usuário suportado                    | Não diretamente; o receptor pode chamar a Management API separadamente |
-| Cobertura de eventos                      | Pontos de autenticação selecionados                         | Um amplo conjunto de eventos de interação e alteração de dados         |
-| Uso típico                                | Migração de credenciais, enriquecimento de perfil pré-token | Notificações, sincronização downstream, analytics                      |
+|                                           | Actions                                                                          | Webhooks                                                               |
+| ----------------------------------------- | -------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| Execução                                  | Síncrona e em linha com a autenticação                                           | Assíncrona e fora da solicitação de autenticação                       |
+| Pode afetar o fluxo de autenticação atual | Sim                                                                              | Não                                                                    |
+| Pode modificar um usuário pelo resultado  | Sim, para Actions de login, usando o patch de usuário suportado                  | Não diretamente; o receptor pode chamar a Management API separadamente |
+| Cobertura de eventos                      | Pontos de autenticação selecionados                                              | Um amplo conjunto de eventos de interação e alteração de dados         |
+| Uso típico                                | Migração de credenciais, enriquecimento de perfil pré-token, triagem de cadastro | Notificações, sincronização downstream, analytics                      |
 
 Mantenha trabalhos assíncronos nos Webhooks. Use uma Action apenas quando o Logto precisar do resultado antes que a autenticação possa continuar.
 
 ## Próximos passos \{#next-steps}
 
 - [Configurar e testar Actions](/developers/actions/configure-and-test-actions)
-- [Migrar usuários no login por senha](/developers/actions/post-first-factor-verification)
+- [Migrar usuários no login com senha](/developers/actions/post-first-factor-verification)
 - [Enriquecer um usuário após o login](/developers/actions/post-sign-in)
+- [Filtrar cadastros antes do usuário ser criado](/developers/actions/pre-register)

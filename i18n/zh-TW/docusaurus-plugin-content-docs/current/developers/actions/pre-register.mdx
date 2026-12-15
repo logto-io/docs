@@ -1,0 +1,180 @@
+---
+id: pre-register
+title: 預先註冊 (Pre-register)
+sidebar_label: 預先註冊 (Pre-register)
+sidebar_position: 5
+---
+
+# 預先註冊 (Pre-register)
+
+預先註冊 (Pre-register) Action 用於決定新使用者是否可以註冊。它會在 Logto 建立使用者之前執行，因此若註冊被拒絕，將不會留下任何使用者資料。常見用途是註冊帳號前，透過外部驗證服務（如 ZeroBounce）檢查電子郵件地址。
+
+:::note
+在自託管的 Logto OSS 中，預先註冊 (Pre-register) Action 需要 v1.47.0 或以上版本。
+:::
+
+## 觸發時機 \{#when-it-runs}
+
+此 Action 會在 Experience API 的 `Register` 互動過程中執行，前提是 Logto 自身的檢查已通過：註冊設定、[電子郵件允許清單與封鎖清單](/security/blocklist)、CAPTCHA 以及必要的個人資料欄位。如果使用者還需要填寫必填欄位，Action 只會在他們完成後才執行，因此事件總是攜帶最終的個人資料。
+
+它涵蓋所有透過登入體驗註冊的方式：
+
+- 電子郵件或手機驗證碼
+- 使用者名稱與密碼
+- 首次透過社交連接器 (social connector) 登入
+- 首次透過企業級單一登入 (enterprise SSO) 登入
+- [魔術連結（一次性權杖）](/end-user-flows/one-time-token)
+
+不會在以下情況執行：
+
+- 現有使用者登入。
+- [首次驗證後 (Post first-factor verification)](/developers/actions/post-first-factor-verification) Action 在密碼登入時回傳 `createUser`。
+- 管理員在 Console 或透過 Management API 建立使用者。
+- 使用者透過已棄用的 Interaction API (`/api/interaction`) 註冊。
+
+## 事件內容 (Event payload) \{#event-payload}
+
+`event` 物件結構如下：
+
+```ts
+type PreRegisterEvent = {
+  key: 'action.preRegister';
+  interactionEvent: 'Register';
+  verificationTypes: string[];
+  user: PreRegisterUser;
+  applicationId?: string;
+  request: {
+    ip?: string;
+    userAgent?: string;
+  };
+};
+
+type PreRegisterUser = {
+  username?: string | null;
+  primaryEmail?: string | null;
+  primaryPhone?: string | null;
+  name?: string | null;
+  avatar?: string | null;
+  profile?: Record<string, unknown>;
+  customData?: Record<string, unknown>;
+  // 使用者透過社交連接器註冊時會有此欄位。
+  socialIdentity?: {
+    target: string;
+    userInfo: {
+      id: string;
+      email?: string;
+      phone?: string;
+      name?: string;
+      avatar?: string;
+    };
+  };
+  // 使用者透過企業級單一登入 (enterprise SSO) 註冊時會有此欄位。
+  enterpriseSsoIdentity?: {
+    ssoConnectorId: string;
+    issuer: string;
+    identityId: string;
+  };
+};
+```
+
+| 欄位                | 說明                                                                                                                                                          |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `verificationTypes` | 使用者在本次互動中完成的驗證類型，例如 `EmailVerificationCode`、`PhoneVerificationCode`、`NewPasswordIdentity`、`Social`、`EnterpriseSso` 或 `OneTimeToken`。 |
+| `user`              | Logto 即將建立的使用者個人資料。尚未有 `id`，因為使用者尚未存在。                                                                                             |
+| `applicationId`     | 使用者註冊時所使用的應用程式 ID（若已知）。                                                                                                                   |
+| `request`           | 註冊請求的 IP 位址與 user agent。                                                                                                                             |
+
+事件永遠不會包含使用者的密碼或其雜湊值。社交與企業級單一登入 (enterprise SSO) 身分不會包含身分提供者 (IdP) 回傳的原始資料。
+
+:::note
+事件內容包含尚未成為你使用者的個人資料，例如電子郵件地址與 IP 位址。如果你的腳本會將這些資料傳送至外部服務，請確保你的隱私政策涵蓋這類處理。
+:::
+
+## 結果 (Result) \{#result}
+
+請回傳下列其中一種結果：
+
+```ts
+type PreRegisterResult =
+  | { action: 'allow' }
+  | {
+      action: 'deny';
+      // 顯示給終端使用者的純文字訊息，最多 256 字元。超過長度會導致結果無效。
+      message?: string;
+    };
+```
+
+| 腳本結果                                           | Logto 行為                                                      |
+| -------------------------------------------------- | --------------------------------------------------------------- |
+| `undefined`、`null`、`{}` 或 `{ action: 'allow' }` | 建立使用者並繼續註冊流程。                                      |
+| `{ action: 'deny', message? }`                     | 以 `action.registration_denied` 終止註冊，且不會建立使用者。    |
+| 其他任何值                                         | 以 `action.general` 終止註冊，即使在 `allow` 錯誤策略下也一樣。 |
+
+### 當你拒絕註冊時，使用者會看到什麼 \{#what-the-user-sees-when-you-deny}
+
+Logto 的登入體驗會在對話框中顯示 `message`。若未提供 `message`，則顯示在地化預設訊息「Your registration was declined.」。請撰寫給終端使用者看的訊息，勿包含驗證服務回應等內部細節。
+
+如果你自行建構基於 Experience API 的登入 UI，會在建立使用者的 `POST /api/experience/identification` 請求收到 HTTP `422`：
+
+```json
+{
+  "code": "action.registration_denied",
+  "message": "Your registration was declined.",
+  "data": {
+    "message": "Please sign up with a valid email address."
+  }
+}
+```
+
+`message` 是在地化預設訊息，`data.message` 則是腳本回傳的訊息（若有）。
+
+## 電子郵件驗證範例 \{#email-validation-example}
+
+本範例會透過 [ZeroBounce 驗證 API](https://www.zerobounce.net/docs/email-validation-api-quickstart/) 檢查電子郵件地址，若被判定為無法投遞或風險高則拒絕註冊。請將 API 金鑰存於 Action 的環境變數 `ZEROBOUNCE_API_KEY`。
+
+```js
+const runAction = async ({ event, environmentVariables = {} }) => {
+  const email = event.user.primaryEmail;
+
+  // 讓受邀使用者與未填寫電子郵件的註冊通過。
+  if (!email || event.verificationTypes.includes('OneTimeToken')) {
+    return;
+  }
+
+  const query = new URLSearchParams({
+    api_key: environmentVariables.ZEROBOUNCE_API_KEY,
+    email,
+    ip_address: event.request.ip ?? '',
+  });
+  const response = await fetch(`https://api.zerobounce.net/v2/validate?${query}`);
+
+  if (!response.ok) {
+    throw new Error(`ZeroBounce returned ${response.status}`);
+  }
+
+  const result = await response.json();
+
+  if (result.error) {
+    throw new Error('ZeroBounce validation failed');
+  }
+
+  if (['invalid', 'spamtrap', 'abuse', 'do_not_mail'].includes(result.status)) {
+    return { action: 'deny', message: 'Please sign up with a valid email address.' };
+  }
+};
+```
+
+像 `catch-all` 與 `unknown` 這類狀態在此會被允許，因為 ZeroBounce 也無法確認。請注意，`do_not_mail` 也包含可投遞的角色型信箱（如 `sales@`、`info@`、`contact@`，`sub_status: 'role_based'`）；若你希望允許團隊使用共用信箱註冊，請檢查 `result.sub_status`。可依自身容忍度調整清單。
+
+## 失敗行為 \{#failure-behavior}
+
+**腳本錯誤時的處理方式（On script error）** 設定決定腳本拋出錯誤、請求失敗或逾時時的行為：
+
+- `block`（預設）：註冊以 `action.general` 失敗，且不會建立使用者。
+- `allow`：註冊流程繼續，視同 Action 通過。
+
+外部驗證服務會將其回應時間加到每次註冊，若服務中斷或回應緩慢即視為腳本錯誤。若你希望服務不可用時仍允許註冊，請選擇 `allow`；若必須通過檢查才能建立帳號，請選擇 `block`。
+
+## 監控執行情形 \{#monitor-executions}
+
+每次執行都會產生一筆 `Action.PreRegister` [稽核日誌 (audit log)](/developers/audit-logs) 事件。為了顯示被評估的註冊，會保留互動事件、驗證類型、應用程式 ID、使用者的 `username`、`primaryEmail`、`primaryPhone` 及決策結果。不會複製其餘個人資料、事件的 `request` 欄位或腳本回傳的拒絕訊息。和所有稽核日誌一樣，會記錄請求的 IP 位址與 user agent。
