@@ -1,0 +1,157 @@
+---
+description: Choose Management API scopes for a machine-to-machine app, request a token, and handle masked credentials and permission errors.
+sidebar_position: 1
+---
+
+# Management API scopes
+
+Give each machine-to-machine (M2M) app only the permissions it needs. For example, a service that lists applications needs `read:applications`. A service that also lists users needs both `read:applications` and `read:users`.
+
+## Grant scopes to an app \{#grant-scopes-to-an-app}
+
+1. In <CloudLink to="/roles">Console → Roles</CloudLink>, create or open a **Machine-to-machine** role.
+2. Under **Permissions**, select **Assign permissions** and choose **Logto Management API**.
+3. Choose individual [scopes](#scope-catalog), or use **Select all read-only scopes** to select all 14 current read scopes. Review the selection and click **Assign permissions**.
+4. On the **Machine-to-machine apps** tab, assign the role to your app.
+
+Management API scopes apply across the tenant. Only global M2M roles can grant them. For example, `update:organizations` lets the app manage membership in **any** organization in the tenant. If you call the API on behalf of a user, [check their access to the target organization](/end-user-flows/organization-experience/setup-app-service-with-management-api) in your backend first.
+
+An app can request the combined permissions of all its roles. Adding a read-only role leaves any write permissions or `all` granted by other roles intact. To make an app read-only, check every role assigned to it.
+
+## Request a token \{#request-a-token}
+
+Follow the [client credentials example](/integrate-logto/interact-with-management-api#fetch-an-access-token). Set `scope` to a space-separated list, such as `read:applications read:users`. Check the returned `scope` to see which permissions Logto granted.
+
+Logto issues only the scopes that the app both requests and has through its roles. The token endpoint treats `all` as a separate scope. If a role grants only `all`, requesting `read:users` alone won't grant it. To migrate from full access, grant the individual scopes, update your client to request them, then remove `all` from the app's roles.
+
+Role changes affect newly issued tokens. An existing JWT retains its permissions until it expires, even after you remove a role. Request a fresh token when testing a change and account for any tokens cached by your client.
+
+### Request scopes with the SDK \{#request-scopes-with-the-sdk}
+
+Pass a `scopes` array to `createManagementApi`. For a service that needs tenant-wide read access, use the `readonlyManagementApiScopes` preset with the read-only permissions you assigned in Console.
+
+```ts
+import { createManagementApi, readonlyManagementApiScopes } from '@logto/api/management';
+
+const { apiClient } = createManagementApi({
+  tenantId: 'your-tenant-id',
+  clientId: 'your-client-id',
+  clientSecret: 'your-client-secret',
+  scopes: readonlyManagementApiScopes,
+});
+
+const { data, error } = await apiClient.GET('/api/applications');
+```
+
+For a smaller set, use `scopes: ['read:applications', 'read:users']`. Omitting `scopes` requests `all`. With an explicit list, the SDK removes duplicates, rejects an empty list, and never falls back to `all`.
+
+The SDK checks the returned scopes before caching the token. If Logto grants only some of the requested scopes, the SDK uses the token and warns once per distinct set of missing scopes. Calls that need a missing scope can return `403`. If Logto grants no scopes or includes an unrequested scope, the SDK throws `ClientCredentialsError` and leaves the token uncached.
+
+## Scope catalog \{#scope-catalog}
+
+Logto provides 30 fine-grained scopes. Check the [Management API reference](https://openapi.logto.io/) for individual operations. A token with `all` satisfies every Management API scope check. Operations without a fine-grained alternative require `all`, including assigning roles, changing connector credentials, and enrolling or removing MFA factors.
+
+The HTTP method alone doesn't determine the scope. For example, where provider token retrieval is available, `GET /api/users/{userId}/social-connectors/{connectorId}/access-token` requires `all` and a grant for that connector. The connector must also have token storage enabled.
+
+### Read scopes \{#read-scopes}
+
+| Scope                      | What the app can read                                                                                                                                                       |
+| -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `read:users`               | Users, profiles, custom data, identities, roles, organizations, sessions, grants, trusted devices, MFA and personal access token metadata                                   |
+| `read:organizations`       | Organizations, members and their profiles, applications, role assignments, member permissions, just-in-time (JIT) settings, and invitations                                 |
+| `read:organization_roles`  | Organization roles and their organization and API resource permissions                                                                                                      |
+| `read:organization_scopes` | Organization permissions                                                                                                                                                    |
+| `read:sign_in_experience`  | Default sign-in experience, Account Center, custom phrases and profile fields, username conflicts, and password policy checks                                               |
+| `read:hooks`               | Webhooks and recent delivery logs                                                                                                                                           |
+| `read:one_time_tokens`     | One-time token metadata                                                                                                                                                     |
+| `read:applications`        | Applications, SAML apps, secret metadata, roles, organizations, access controls, provider token grants, app sign-in experience, protected app domains, and consent settings |
+| `read:roles`               | Global roles, assigned users and applications, and permissions                                                                                                              |
+| `read:api_resources`       | API resources and their permissions                                                                                                                                         |
+| `read:connectors`          | Connectors, factories, SSO providers, IdP-initiated sign-in settings, and public signing certificates                                                                       |
+| `read:tenant_settings`     | Domains, email templates, CAPTCHA, OIDC and session settings, Actions and custom JWT scripts, system and license information, and user asset service status                 |
+| `read:logs`                | Audit logs, including individual webhook deliveries by ID                                                                                                                   |
+| `read:dashboard`           | Total, new, and active user counts                                                                                                                                          |
+
+### Write scopes \{#write-scopes}
+
+Write scopes don't grant the corresponding read scope. Choose the scope by the operation's effect. For example, deleting a user's session requires `update:users`, while deleting the user requires `delete:users`.
+
+| Scope                       | What the app can do                                                                                                                                     |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `create:users`              | Create users with default roles and an optional password or password hash                                                                               |
+| `update:users`              | Change identifiers, profiles, custom data, suspension, passwords and password expiry, verify passwords, and revoke sessions, grants, or trusted devices |
+| `delete:users`              | Delete users                                                                                                                                            |
+| `create:organizations`      | Create organizations                                                                                                                                    |
+| `update:organizations`      | Change organization settings and add, replace, or remove members                                                                                        |
+| `delete:organizations`      | Delete organizations                                                                                                                                    |
+| `update:sign_in_experience` | Change default sign-in and Account Center settings, manage custom phrases and profile fields, and reorder fields                                        |
+| `create:hooks`              | Create webhooks                                                                                                                                         |
+| `update:hooks`              | Update and test webhooks, rotate signing keys, and redeliver failed events                                                                              |
+| `delete:hooks`              | Delete webhooks                                                                                                                                         |
+| `create:one_time_tokens`    | Issue one-time tokens for magic links or verification                                                                                                   |
+| `update:one_time_tokens`    | Verify and consume one-time tokens or change their status                                                                                               |
+| `delete:one_time_tokens`    | Delete one-time tokens                                                                                                                                  |
+| `create:verification_codes` | Request and send verification codes                                                                                                                     |
+| `update:verification_codes` | Verify and consume verification codes                                                                                                                   |
+| `create:subject_tokens`     | Issue subject tokens for [user impersonation](/developers/user-impersonation)                                                                           |
+
+## Handle restricted fields \{#handle-restricted-fields}
+
+For tokens without `all`, Logto masks credentials in responses and restricts some request fields. When updating a resource, build the request from the fields you want to change. Copying a full response into a write request can cause the following errors.
+
+### Masked credentials and 400 errors \{#masked-credentials}
+
+Logto replaces non-empty credential strings with `******` and credential objects with `{}`. For example, SSO connector `config` and `providerConfig` return empty objects. User reads also omit password hashes and WebAuthn credentials even if requested.
+
+**Every webhook header value** in `config.headers` is masked as `******`, including non-secret headers. Sending `******` back in a credential field returns `400 guard.invalid_input`. To rename a webhook, send only its name and omit `config`. If you replace `config`, supply the actual values for all headers you want to keep.
+
+Save newly issued credentials securely when you receive them. Creating a webhook or rotating its key returns the new `signingKey`. Creating a one-time token returns its raw `token`. Subsequent scoped reads mask those values.
+
+### Fields that require additional permissions \{#additional-permissions}
+
+If a request returns `403 auth.forbidden`, compare the token's scopes with `data.requiredScopes` in the error response. Check the following fields even if the token has the scope for the operation.
+
+- **Custom UI and code.** Omit `customContent`, `customUiAssets`, `customUiCsp`, and `customCss` from scoped `POST` and `PATCH` requests to the sign-in experience. The same restriction applies to `customCss` on organizations, Account Center, and application sign-in experiences. Writing these fields requires `all`. Supplying an otherwise valid empty value such as `null`, `{}`, or `''` still returns `403`.
+- **Demo connectors.** On `PATCH /api/sign-in-exp`, any non-empty `removeUnusedDemoSocialConnector` query value, including the string `false`, requires `all`. Omit the parameter to leave connectors unchanged.
+- **Password policy.** `POST /api/sign-in-exp/default/check-password` requires `read:sign_in_experience`. Including a non-empty `userId` in the body also requires `read:users`.
+- **JIT provisioning.** On `POST /api/one-time-tokens`, a non-empty `context.jitOrganizationIds` or `context.jitOrganizationRoles` array requires `all`.
+
+## Review sensitive permissions \{#review-sensitive-permissions}
+
+### Access to user accounts \{#access-to-user-accounts}
+
+Treat each of these scopes as capable of user impersonation. Restrict them to trusted services and authorize each request in your backend.
+
+- `create:users` can create an account with a verified email address and a password chosen by the caller.
+- `update:users` can change an existing user's sign-in identifiers or password. It can also change custom data that your JWT scripts may use in claims.
+- `create:one_time_tokens` can issue a magic link for any email address. The link can sign in as the existing user or register a new account even when sign-up is disabled. Email-domain JIT provisioning can grant organization membership.
+- `create:subject_tokens` alone can issue a subject token for impersonation. Custom JWT scripts receive the caller's arbitrary `context` as `subjectTokenContext`. Validate it before using it to set claims.
+
+:::warning
+`update:users` also permits `POST /api/users/{userId}/password/verify`. The Management API applies no password attempt rate limit or Sentinel lockout to this operation. Enforce your own per-user attempt limits before calling it.
+:::
+
+### Changes to authentication policies \{#changes-to-authentication-policies}
+
+| Scope and operation                                        | Security impact                                                                                                                                                                                                |
+| ---------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `update:sign_in_experience` on `PATCH /api/sign-in-exp`    | Can weaken MFA, Sentinel lockout (`sentinelPolicy`), CAPTCHA, or password policy, or enable `socialSignIn.automaticAccountLinking`.                                                                            |
+| `update:sign_in_experience` on `PATCH /api/account-center` | Can let users create personal access tokens by setting `fields.personalAccessToken` to `'Edit'`, relax reauthentication by increasing `maximumAuthenticationAgeInSeconds`, or change `webauthnRelatedOrigins`. |
+| `update:organizations` on `PATCH /api/organizations/{id}`  | Can disable `isMfaRequired` or enable `isTrustedDeviceAllowed`. Membership changes can also affect MFA requirements and access to organization-restricted apps.                                                |
+
+On scoped `PATCH /api/sign-in-exp` requests, non-empty URLs for terms of use, privacy policy, support website, unknown session redirects, branding logos, and favicons must use `http:` or `https:`. Other schemes return `400 guard.invalid_input`.
+
+### Data visible to read-only apps \{#data-visible-to-read-only-apps}
+
+- With `read:logs`, `GET /api/logs` excludes `TriggerHook.*` events, but `GET /api/logs/{id}` accepts a webhook `deliveryId`. Anyone with that scope and ID can read the delivery's event payload and receiver response body. Logto excludes `config.headers` and `signingKey`.
+- With `read:tenant_settings`, apps can read the `script` field of Actions and custom JWT configurations. Keep secrets in environment variables, whose values Logto masks. Never hardcode secrets in scripts.
+
+### Outbound requests \{#outbound-requests}
+
+With `update:hooks`, a caller can use `POST /api/hooks/{id}/test` to send an HTTP POST to a URL supplied in `config.url`. For a non-2xx response, the error includes the receiver's response body verbatim in `responseBody`. Logto Cloud uses server-side request forgery (SSRF) protection to block private destinations. On self-hosted instances, `SSRF_PROTECTION_DISABLED=true` or exceptions in `SSRF_ALLOWED_ADDRESSES` can expose internal responses to the caller.
+
+Avoid polling these endpoints frequently. Reading them can trigger live domain status checks or identity provider metadata requests.
+
+- `GET /api/domains` and `GET /api/domains/{id}`
+- `GET /api/applications/{id}/protected-app-metadata/custom-domains`
+- `GET /api/sso-connectors` and `GET /api/sso-connectors/{id}`
