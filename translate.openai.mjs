@@ -44,6 +44,8 @@ const buildInstructions = (locale, asIsTerms, terms, patterns) => {
     locale.startsWith('ja') &&
       'Avoid direct translating "you" or "your" to "あなた" or "あなたの" when translating into Japanese. E.g. "Add authentication to your {framework} application" should be translated to "アプリケーションへ認証機能の追加".',
     locale.startsWith('zh') && 'Prefer "你" over "您" when translating into Chinese.',
+    locale === 'zh-TW' &&
+      'Use Taiwan wording, not Mainland China wording written in Traditional characters. E.g. use 使用者 instead of 用戶 for "user" (用戶端 for "client" is fine), 建立 instead of 創建, 預設 instead of 默認, 設定 instead of 設置, 取得 instead of 獲取, 支援 instead of 支持 (for "support" / "supported"), 文件 instead of 文檔 for "documentation" (use 檔案 for "file"), 資訊 or 訊息 instead of 信息, 資料 instead of 數據, 登入 instead of 登錄, 伺服器 instead of 服務器, 網路 instead of 網絡, 軟體 instead of 軟件, 影片 instead of 視頻, and 外掛 instead of 插件.',
     isCJK &&
       'Ensure there is a space between CJK characters and non-CJK characters in the translated content.',
     'Add spaces around `/` only in prose, never inside URLs, file paths, code, or JSX tags.',
