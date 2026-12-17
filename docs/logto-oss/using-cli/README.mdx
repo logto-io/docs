@@ -149,3 +149,68 @@ npx @logto/cli db seed --disable-admin-pwned-password-check
 </Tabs>
 
 `--dapc` and `--disable-admin-pwned-password-check` are aliases; either one works.
+
+### Bootstrap Management API access \{#bootstrap-management-api-access}
+
+For a new OSS installation, pass `--management-api-credentials-file` to `logto db seed` or `logto init` to create a machine-to-machine (M2M) application with Management API access. Installation scripts can then create users and configure Logto without first signing in to Admin Console.
+
+Use a CLI or Docker image release that supports this option. It does not add credentials to an existing installation.
+
+```bash
+logto db seed \
+  --management-api-credentials-file \
+  /secure/logto-management.json
+```
+
+For a one-step installation:
+
+```bash
+logto init --path ./logto \
+  --management-api-credentials-file \
+  /secure/logto-management.json
+```
+
+The destination's parent directory must already exist. Paths are relative to the current working directory, including when using `logto init`. The CLI creates a new file with mode `0600` and refuses to overwrite existing files, including symbolic links. Do not use the installation's `.env` path for credentials.
+
+After the command succeeds, the file contains:
+
+```json
+{
+  "appId": "<generated-app-id>",
+  "appSecret": "<generated-app-secret>"
+}
+```
+
+The application belongs to the `default` tenant and has its Management API `all` permission. Once Logto starts, use these credentials with your instance's `/oidc/token` endpoint, `grant_type=client_credentials`, `resource=https://default.logto.app/api`, and `scope=all`. The resource indicator remains the same for OSS, even when you use a custom domain. See [Management API authentication](/integrate-logto/interact-with-management-api).
+
+:::caution
+Treat this file as an administrator credential. Move it into your secret manager and remove the local copy when no longer needed. Manage or rotate the application's secret through Admin Console or the Management API.
+:::
+
+The option cannot be combined with `--cloud`, `--test`, `--legacy-test-data`, or `init --skip-seed`. With `db seed --skip-when-exists`, an existing database is skipped without creating, replacing, or retrieving credentials.
+
+The CLI writes and flushes the file before committing the seed transaction, then prints the saved path after the transaction commits. On a handled seeding or file-write failure, the transaction rolls back and the CLI removes its output file. Do not read the file until the command succeeds. After an abrupt process termination or an ambiguous database connection failure, check the database state before retrying; the file alone does not prove that seeding completed.
+
+#### Docker Compose \{#bootstrap-management-api-docker-compose}
+
+The example `docker-compose.yml` in the Logto repository runs `db seed --swe` before starting Logto. To generate credentials, run the seed command with this option **before the first normal startup**, and bind-mount a directory so the credentials survive container removal.
+
+From the directory containing that Compose file, run:
+
+```bash
+mkdir -m 700 ./logto-bootstrap
+docker compose run --rm --entrypoint npm \
+  --volume "$PWD/logto-bootstrap:/bootstrap" \
+  app run cli db seed -- \
+  --management-api-credentials-file /bootstrap/management.json
+```
+
+This overrides the `app` service's startup entrypoint for this one-off command. The credentials are saved to `./logto-bootstrap/management.json` on the host, with permissions restricted to the creating user. If the container runs as root, host access may require elevated permissions.
+
+After the command succeeds, start the services normally:
+
+```bash
+docker compose up -d
+```
+
+The normal startup skips seeding the already initialized database. The Docker image itself defaults to `npm run start`; automatic seeding comes from the example Compose entrypoint. If you use a different Compose file, adapt the service name and database configuration. The repository's Compose file is a demonstration, not a production deployment configuration.
