@@ -1,0 +1,203 @@
+---
+slug: /quick-starts/supabase-auth
+sidebar_label: Supabase Auth (OIDC)
+sidebar_custom_props:
+  description: Add Logto as a custom OIDC provider in Supabase Auth.
+  logoFilename: 'supabase.svg'
+---
+
+# Use Logto as a custom OIDC provider in Supabase Auth
+
+With Supabase Auth [Custom OAuth/OIDC Providers](https://supabase.com/docs/guides/auth/custom-oauth-providers), Supabase Auth handles the OIDC sign-in callback, creates or links users in `auth.users`, and issues its own sessions and JWTs. Use this integration when your existing Supabase application relies on `auth.users` UUID foreign keys, `auth.uid()` Row Level Security (RLS) policies, or gradual email-based identity linking, without installing a Logto SDK in your frontend.
+
+Choose the integration that matches how you manage sessions and user IDs:
+
+| Consideration               | [Third-Party Auth (Custom OIDC)](/quick-starts/supabase)                          | Supabase Auth Custom Providers (this guide)                                            |
+| --------------------------- | --------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| **Session & sign-in owner** | **Logto SDK** (`supabase.auth.*` disabled)                                        | **Supabase Auth** (no Logto SDK; uses `signInWithOAuth`)                               |
+| **User table & RLS**        | No `auth.users`; `text` `user_id` with `auth.jwt()->>'sub'`                       | `auth.users` UUID foreign keys with `auth.uid()`                                       |
+| **Logto setup**             | API resource + Custom JWT (no `updated_at` tenant setting needed)                 | Traditional web app (no API resource or Custom JWT)                                    |
+| **Best for**                | New apps or multi-app Logto SSO accessing Data API, Storage, or Realtime directly | Existing Supabase Auth apps keeping `auth.users` IDs and gradual email-based migration |
+
+```mermaid
+sequenceDiagram
+  participant App as Your app
+  participant SB as Supabase Auth
+  participant Logto as Logto (OIDC IdP)
+  participant DB as Supabase Data API (RLS)
+
+  App->>SB: signInWithOAuth({ provider: 'custom:logto' })
+  SB-->>App: Redirect to Logto /oidc/auth (PKCE)
+  App->>Logto: User signs in
+  Logto-->>SB: Authorization code -> /auth/v1/callback
+  SB->>Logto: Exchange code & verify ES384 ID token via JWKS
+  SB-->>App: Redirect with code -> Supabase session (auth.users UUID)
+  App->>DB: Query with Supabase JWT -> enforce auth.uid() RLS
+```
+
+## Prerequisites \{#prerequisites}
+
+- A Supabase Cloud project.
+- A Logto tenant ([Logto Cloud](https://cloud.logto.io) or [Logto OSS](/logto-oss)). Works on all plans, including Logto Cloud Free production tenants, without API resources or Custom JWT.
+- `@supabase/supabase-js` installed in your app. You do **not** need a Logto SDK for this integration.
+
+## Step 1: Configure Logto \{#configure-logto}
+
+### Create a Traditional web application \{#create-a-traditional-web-application}
+
+1. Go to <CloudLink to="/applications">Console > Applications</CloudLink>, click **Create application**, choose **Create app without framework**, and select **Traditional web**.
+   - Use a first-party **Traditional web** app when Logto is your own identity system so users are not prompted with an extra consent screen. Create a [Third-party app](/integrate-logto/third-party-applications) only when you want a user consent screen for external apps.
+2. Add your Supabase Auth callback URL to **Redirect URIs**:
+
+```text
+https://<project-ref>.supabase.co/auth/v1/callback
+```
+
+3. Save the application and copy its **App ID**, **App secret**, and **Issuer URL** (`https://<your-logto-domain>/oidc`).
+
+Supabase Auth verifies Logto's default **ES384** (EC P-384) ID token signature out of the box. You don't need to switch Logto's signing key to RS256.
+
+### Configure `updated_at` in seconds for the `profile` scope \{#configure-updated-at-unit}
+
+When you request the `profile` scope (`openid profile email`), Supabase Auth expects the OIDC `updated_at` claim as a 10-digit Unix timestamp in **seconds** (per OpenID Connect Core §5.1). If Logto returns a 13-digit millisecond timestamp, sign-in fails with `500 Database error saving new user` (`Time.MarshalJSON: year outside of range [0,9999]` in Supabase Auth logs).
+
+- **New Logto tenants** return `updated_at` in seconds by default, so you can request `openid profile email` without extra configuration.
+- **Existing Logto tenants** keep milliseconds by default for backward compatibility. Before requesting `profile`, turn on seconds for your tenant:
+  1. Go to <CloudLink to="/tenant-settings/oidc-configs">Console > Tenant settings > OIDC configs</CloudLink>.
+  2. Under **OIDC conformance**, turn on **Return `updated_at` in seconds** and save. (You can also call Management API `PATCH /api/configs/oidc-conformance` with `{ "updatedAtInSeconds": true }`.)
+
+:::caution
+**Return `updated_at` in seconds** applies to the **entire tenant**: every OIDC application's ID tokens and `/oidc/me` UserInfo responses, as well as SAML applications that map `updated_at`. Before enabling it on an existing tenant, check that no other app or SDK in the tenant parses `updated_at` as milliseconds. The Logto custom claim `created_at` stays in milliseconds.
+
+If you use [Supabase Third-Party Auth](/quick-starts/supabase) instead, that flow relies on access tokens and does not depend on this setting.
+:::
+
+**If your existing tenant must keep milliseconds:** omit `profile` and set scopes to **`openid email`** in both Supabase and `signInWithOAuth`. Sign-in, `email`, `email_verified`, and `user_metadata.sub` work normally, but standard `profile` claims (such as `name`, `username`, `picture`, `preferred_username`, `given_name`, `family_name`, `nickname`, and `locale`) are not synced into `auth.users`.
+
+## Step 2: Add Logto as a Custom Provider in Supabase \{#add-custom-provider-in-supabase}
+
+1. In the Supabase Dashboard, go to **Authentication > Sign In / Providers > Custom Providers > New Provider**.
+2. Select **Auto-discovery (OIDC)** as the configuration method.
+3. Configure the provider fields:
+   - **Identifier**: Must start with `custom:`, such as `custom:logto`.
+   - **Name**: Display name, such as `Logto`.
+   - **Client ID**: Your Logto App ID.
+   - **Client Secret**: Your Logto App secret.
+   - **Issuer URL**: `https://<your-logto-domain>/oidc` (**no trailing slash**).
+   - **Scopes**: `openid profile email` (or `openid email` if your existing Logto tenant keeps `updated_at` in milliseconds).
+4. Click **Create and enable provider**.
+5. Go to **Authentication > URL Configuration > Redirect URLs** and add the callback URL your app redirects to after sign-in (for example, `http://localhost:3000/**` during local development, or your production callback URL).
+
+## Step 3: Sign in with Supabase Auth \{#sign-in-with-supabase-auth}
+
+Copy your **Project URL** from **Project Settings > Data API** and your **publishable key** (`sb_publishable_...`) from **Project Settings > API Keys**.
+
+Create a standard Supabase client **without** an `accessToken` callback and start sign-in with your `custom:` provider identifier:
+
+```ts
+import { createClient } from '@supabase/supabase-js';
+
+// Use a standard client without `accessToken` so `supabase.auth` stays active.
+const supabase = createClient('https://<project-ref>.supabase.co', 'sb_publishable_...', {
+  auth: {
+    flowType: 'pkce',
+  },
+});
+
+await supabase.auth.signInWithOAuth({
+  provider: 'custom:logto',
+  options: {
+    redirectTo: 'http://localhost:3000/auth/callback',
+    // Use 'openid email' if your existing Logto tenant keeps `updated_at` in milliseconds.
+    scopes: 'openid profile email',
+  },
+});
+```
+
+On your callback route, exchange the authorization code for a Supabase session (in browser SPAs with default `detectSessionInUrl: true`, `@supabase/supabase-js` can also handle this automatically):
+
+```ts
+const code = new URLSearchParams(window.location.search).get('code');
+
+if (code) {
+  const { data, error } = await supabase.auth.exchangeCodeForSession(code);
+
+  if (error) {
+    throw error;
+  }
+
+  // `data.user.id` is the Supabase `auth.users` UUID.
+  // `data.user.user_metadata.sub` preserves the original Logto user ID.
+  console.log(data.user.id, data.user.user_metadata.sub);
+}
+```
+
+What happens in Supabase Auth:
+
+- Supabase creates or links a row in `auth.users` with a Supabase UUID (`user.id`), sets `app_metadata.provider` to `'custom:logto'`, and stores Logto's original user ID in `user_metadata.sub`.
+- **Automatic account linking for existing users:** By default, Supabase requires an email claim and automatically links a Logto sign-in to an existing `auth.users` user with the same verified email address, preserving their UUID and RLS access. If your users can sign in without an email address, enable `email_optional` on the custom provider (automatic email-based linking still requires a verified email).
+
+## Step 4: Protect tables with `auth.uid()` RLS and verify \{#protect-tables-with-rls}
+
+Because Supabase Auth creates rows in `auth.users` and issues standard Supabase JWTs, existing UUID foreign keys and `auth.uid()` policies work unchanged.
+
+Run the following SQL in the Supabase SQL Editor:
+
+```sql
+create table public.user_notes (
+  id bigint generated always as identity primary key,
+  user_id uuid not null references auth.users(id) on delete cascade,
+  content text not null,
+  created_at timestamptz default now()
+);
+
+create index user_notes_user_id_idx on public.user_notes (user_id);
+
+alter table public.user_notes enable row level security;
+
+-- Required if "Grant API access to new tables automatically" was disabled at project creation
+grant select, insert on public.user_notes to authenticated;
+
+create policy "Users can view own notes" on public.user_notes
+  for select to authenticated
+  using ((select auth.uid()) = user_id);
+
+create policy "Users can insert own notes" on public.user_notes
+  for insert to authenticated
+  with check ((select auth.uid()) = user_id);
+```
+
+After signing in through Logto, verify row creation and isolation:
+
+```ts
+const {
+  data: { user },
+} = await supabase.auth.getUser();
+
+await supabase
+  .from('user_notes')
+  .insert({ user_id: user!.id, content: 'My first note' })
+  .throwOnError();
+
+const { data: notes } = await supabase.from('user_notes').select('*').throwOnError();
+console.log(notes);
+```
+
+To confirm RLS enforcement:
+
+1. Attempt an insert with a different UUID (for example, `00000000-0000-4000-8000-000000000000`). Supabase should reject it with Postgres error `42501` (`new row violates row-level security policy`).
+2. Query `public.user_notes` with an unauthenticated client. It should return `[]`.
+
+## Troubleshooting and architecture notes \{#troubleshooting-and-architecture-notes}
+
+- **Finding callback errors in Supabase Logs:** In Supabase's API/Gateway logs, a failed `/auth/v1/callback` appears as HTTP `302` because Supabase redirects errors back to your app URL. Open **Logs > Auth Logs** to inspect the underlying error.
+- **`500 Database error saving new user` (`Time.MarshalJSON: year outside of range [0,9999]`):** `profile` was requested while your Logto tenant still returns `updated_at` in milliseconds. Turn on **Return `updated_at` in seconds** in Logto, or change scopes to `openid email`.
+- **Sessions and permissions stay separated:** Logto participates only during sign-in; ongoing sessions and JWTs are managed by Supabase Auth. Logto RBAC roles, Organizations, and Custom JWT claims do not flow into Supabase Auth JWTs automatically, and signing out of Logto does not automatically end the Supabase session (call `supabase.auth.signOut()` in your app).
+
+## Related resources \{#related-resources}
+
+<Url href="/quick-starts/supabase">
+  Integrate Logto with Supabase Third-Party Auth (Custom OIDC)
+</Url>
+
+<Url href="/integrate-logto/third-party-applications">Third-party applications (OAuth / OIDC)</Url>
