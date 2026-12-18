@@ -52,6 +52,58 @@ test('quotes translated front matter starting with inline code without touching 
   assert.equal(await prepareTranslatedMdx(prepared, filePath), prepared);
 });
 
+test('quotes indented front matter values containing YAML colon separators', async () => {
+  const description =
+    'Next.js es un framework de React para producción: facilita la creación de aplicaciones.';
+  const body = '\n\n```yaml\nsidebar_custom_props:\n  description: foo: bar\n```\n';
+  const input = [
+    '---',
+    'slug: /quick-starts/next',
+    'sidebar_custom_props:',
+    "  darkLogoFilename: 'next-dark.svg'",
+    `  description: ${description}`,
+    `---${body}`,
+  ].join('\n');
+
+  for (const normalize of [normalizeTranslatedMdx, normalizeTranslatedMdxAfterAutofix]) {
+    const output = normalize(input);
+    assert.deepEqual(load(output.split('---')[1]), {
+      slug: '/quick-starts/next',
+      sidebar_custom_props: {
+        darkLogoFilename: 'next-dark.svg',
+        description,
+      },
+    });
+    assert.ok(output.endsWith(body));
+    assert.equal(normalize(output), output);
+  }
+
+  const prepared = await prepareTranslatedMdx(input, filePath);
+  assert.equal(load(prepared.split('---')[1]).sidebar_custom_props.description, description);
+  assert.equal(await prepareTranslatedMdx(prepared, filePath), prepared);
+});
+
+test('repairs root-prefixed same-page anchor links without touching unrelated root anchors', () => {
+  const input = [
+    '### Authorize your backend \\{#authorize-your-backend-in-logto}',
+    '',
+    'See [backend setup](/#authorize-your-backend-in-logto) and [home](/#other-section).',
+    '',
+    '```md',
+    '[example](/#authorize-your-backend-in-logto)',
+    '```',
+  ].join('\n');
+  const expected = input.replace(
+    '[backend setup](/#authorize-your-backend-in-logto)',
+    '[backend setup](#authorize-your-backend-in-logto)'
+  );
+
+  for (const normalize of [normalizeTranslatedMdx, normalizeTranslatedMdxAfterAutofix]) {
+    assert.equal(normalize(input), expected);
+    assert.equal(normalize(expected), expected);
+  }
+});
+
 test('only syncs heading IDs when the translated heading structure matches', async (t) => {
   const cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'heading-ids-'));
   t.after(async () => fs.rm(cwd, { recursive: true, force: true }));
@@ -136,6 +188,13 @@ test('rejects unknown syntax errors before a translation can be saved', async ()
   await assert.rejects(
     prepareTranslatedMdx('<CloudLink>\n\n</Other>\n', filePath),
     /Invalid translated MDX/
+  );
+});
+
+test('rejects unrepairable YAML front matter before a translation can be saved', async () => {
+  await assert.rejects(
+    prepareTranslatedMdx('---\nslug: /foo: bar\n---\n\nHello.\n', filePath),
+    /Invalid translated MDX front matter/
   );
 });
 

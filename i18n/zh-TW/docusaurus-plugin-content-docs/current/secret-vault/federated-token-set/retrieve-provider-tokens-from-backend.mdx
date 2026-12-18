@@ -1,0 +1,226 @@
+---
+slug: /secret-vault/retrieve-provider-tokens-from-backend
+title: 從後端取得提供者權杖
+description: 讓背景工作者透過 Logto Management API，從 Secret Vault 取得使用者儲存的社交提供者存取權杖。
+---
+
+import Availability from '@components/Availability';
+
+<Availability cloud="comingSoon" oss="comingSoon" />
+
+即使使用者已登出 Logto，你的應用程式仍可能需要代表使用者呼叫第三方 API。例如，開發者儀表板可能會在每晚同步 GitHub 儲存庫，或 AI 代理程式可能在使用者離開數小時後才完成工作。
+
+透過 Logto 的 Secret Vault，你的後端可以使用自己的機器對機器（M2M）憑證，透過 Management API 取得使用者儲存的提供者存取權杖 (Access token)。在可行的情況下，Logto 會自動更新權杖。
+
+後端取得權杖的功能支援具有權杖儲存功能的社交連接器 (Connector)。對於已登入的使用者，[Account API 同時支援社交與企業級單一登入 (SSO) 連線](/secret-vault/federated-token-set#token-retrieval)。
+
+## 設定提供者權杖存取權 \{#set-up-provider-token-access}
+
+### 設定社交連接器 (Connector) \{#configure-a-social-connector}
+
+1. 在 <CloudLink to="/connectors/social">主控台 > 連接器 (Connectors) > 社交連接器</CloudLink> 中，選擇一個[支援權杖儲存的社交連接器](/secret-vault/federated-token-set#social-connectors)。
+2. 按照連接器的設定指南，要求後端呼叫提供者 API 所需的權限範圍 (Scopes) 或權限 (Permissions)。如果提供者支援重新整理權杖，請設定為簽發重新整理權杖，讓 Logto 能在使用者登出後更新存取權杖 (Access token)。
+3. 啟用 **儲存權杖以供持續 API 存取**，並儲存變更。
+
+讓使用者透過該連接器登入，或[連結他們的帳戶](/end-user-flows/account-settings/by-account-api#link-a-new-social-connection)。如果使用者在你啟用權杖儲存功能之前就已連結帳戶，請要求他們[重新授權](/secret-vault/federated-token-set#reauthentication-and-token-renewal)。你可以在主控台中[查看已儲存權杖的狀態](/secret-vault/federated-token-set#checking-token-storage-status)。
+
+### 在 Logto 中授權後端 \{#authorize-your-backend-in-logto}
+
+1. 在 <CloudLink to="/applications">主控台 > 應用程式</CloudLink> 中，為你的工作者[建立機器對機器應用程式](/integrate-logto/interact-with-management-api/#create-an-m2m-app)，或開啟你在此租戶中擁有的現有 M2M 應用程式。
+2. 在 **角色 (Roles)** 下，指派一個具有 Logto Management API `all` 權限的角色。工作者向 Logto 驗證時會要求此權限範圍 (Scope)。
+3. 在 **提供者權杖存取權** 下，開啟你設定的社交連接器存取權並確認。複製其名稱下方顯示的 **連接器 ID (connector ID)**。工作者會使用此 ID，要求透過該特定連接器儲存的權杖。
+
+:::caution
+`all` 權限也允許 M2M 應用程式自行授予對任何連接器的存取權。請只將此權限指派給受信任的後端。
+
+我們正在開發細緻的權限設定，以便將取得提供者權杖的權限與管理連接器存取權的權限分開。
+:::
+
+### 識別使用者與已連結的帳戶 \{#identify-the-user-and-linked-account}
+
+連接器授權適用於**透過該連接器連結且已儲存權杖的所有使用者**。將工作加入佇列之前，請確認已登入的使用者有權執行要求的操作。使用可信任的伺服器端資料，將這些 ID 與工作一併儲存。
+
+| 值              | 取得方式                                                                                                                                                                                    |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Logto 使用者 ID | 使用者在 Logto 中已登入的 ID。                                                                                                                                                              |
+| 連接器 ID       | M2M 應用程式 **提供者權杖存取權** 下方顯示的 ID。                                                                                                                                           |
+| 提供者帳戶 ID   | `GET /api/users/{userId}/identities/{target}` 回傳的 `identity.userId` 欄位，其中 `target` 是連接器的[身分提供者名稱](/connectors/connector-data-structure#target-identity-provider-name)。 |
+
+工作者會使用 Logto 使用者 ID 和連接器 ID 取得權杖。呼叫提供者的 API 之前，請將回傳的 `identity_id` 與儲存的提供者帳戶 ID 比對。如果兩者不同，使用者可能已連結其他帳戶。請停止工作，以免對錯誤的帳戶執行操作。
+
+## 範例：取得權杖並呼叫 GitHub \{#retrieve-the-token-and-call-github}
+
+若要每天晚上為開發者儀表板同步儲存庫，工作者會使用兩個權杖。**Management API 權杖**可讓工作者向 Logto 要求使用者儲存的權杖。**GitHub 存取權杖 (Access token)** 則可讓工作者代表使用者列出儲存庫。
+
+```mermaid
+sequenceDiagram
+    participant Worker as 你的後端
+    participant Logto
+    participant GitHub
+    Worker->>Logto: 使用 M2M 憑證驗證
+    Logto-->>Worker: Management API 權杖
+    Worker->>Logto: 要求使用者與連接器的權杖
+    opt 已儲存的權杖過期，且有可用的重新整理權杖
+        Logto->>GitHub: 更新使用者的存取權杖
+        GitHub-->>Logto: 新的權杖組
+    end
+    Logto-->>Worker: GitHub 存取權杖與帳戶 ID
+    Worker->>GitHub: 使用 GitHub 權杖列出儲存庫
+    GitHub-->>Worker: 可存取的儲存庫
+```
+
+### 設定 GitHub App \{#configure-your-github-app}
+
+按照 [GitHub App 設定指南](/integrations/github-app#get-started)，將 GitHub App 連線至 Logto。使用以下設定來列出儲存庫。
+
+| 位置                         | 設定                          | 設定內容                                                                                |
+| ---------------------------- | ----------------------------- | --------------------------------------------------------------------------------------- |
+| GitHub App                   | 儲存庫權限                    | 列出儲存庫只需要 **中繼資料** 的 **唯讀** 存取權。                                      |
+| GitHub App                   | 安裝                          | 將應用程式安裝在擁有儲存庫的帳戶或組織上，並選取要包含的儲存庫。                        |
+| GitHub App                   | **讓使用者授權權杖過期**      | 保持啟用，讓 GitHub 簽發重新整理權杖，以便 Logto 在存取權杖 (Access token) 過期時使用。 |
+| Logto 社交連接器 (Connector) | **權限範圍 (Scope)**          | 留空。請在 GitHub App 設定中設定儲存庫權限。                                            |
+| Logto 社交連接器 (Connector) | **儲存權杖以供持續 API 存取** | 啟用此選項，讓 Logto 能在 Secret Vault 中儲存使用者的權杖。                             |
+
+讓使用者透過 GitHub 登入，或[連結他們的 GitHub 帳戶](/integrations/github-app#link-or-unlink-a-github-account)。請確認你的 [M2M 應用程式可存取此連接器](#authorize-your-backend-in-logto)。
+
+[查詢已連結帳戶](#identify-the-user-and-linked-account)時，請使用 `github` 作為連接器的 `target`。將回傳的 `identity.userId` 與工作一併儲存。
+
+請在單一 Node.js 模組（`.mjs`）中依序執行以下三段 JavaScript 程式碼。這些程式碼會從環境變數讀取工作者設定與已儲存的工作資料。
+
+### 步驟 1：取得 Management API 權杖 \{#get-a-management-api-token}
+
+使用 Logto M2M 應用程式的 ID 和密鑰作為 `APP_ID` 和 `APP_SECRET`。使用[用戶端憑證授權](/quick-starts/m2m#request-an-access-token)要求 `all` 權限範圍 (Scope)。
+
+若使用 Logto Cloud，請將 `LOGTO_ENDPOINT` 設定為 `https://<tenant-id>.logto.app`，並將 `MANAGEMENT_API_RESOURCE` 設定為 `https://<tenant-id>.logto.app/api`。若使用自架 Logto，請使用你的部署端點與 [Management API 識別碼](/integrate-logto/interact-with-management-api/#what-is-logto-management-api)。
+
+```js
+const { LOGTO_ENDPOINT, MANAGEMENT_API_RESOURCE, APP_ID, APP_SECRET } = process.env;
+const credentials = Buffer.from(`${APP_ID}:${APP_SECRET}`).toString('base64');
+
+const response = await fetch(`${LOGTO_ENDPOINT}/oidc/token`, {
+  method: 'POST',
+  headers: { Authorization: `Basic ${credentials}` },
+  body: new URLSearchParams({
+    grant_type: 'client_credentials',
+    resource: MANAGEMENT_API_RESOURCE,
+    scope: 'all',
+  }),
+});
+
+if (!response.ok) {
+  throw new Error(`工作者驗證失敗（HTTP ${response.status}）`);
+}
+const { access_token: managementToken } = await response.json();
+```
+
+### 步驟 2：取得使用者的 GitHub 存取權杖 \{#retrieve-the-users-github-access-token}
+
+將 `LOGTO_USER_ID` 和 `CONNECTOR_ID` 設定為與工作一併儲存的 Logto 使用者 ID 和連接器 ID。將 `EXPECTED_GITHUB_USER_ID` 設定為已儲存的 GitHub 帳戶 ID。
+
+將 Management API 權杖傳送至 `GET /api/users/{userId}/social-connectors/{connectorId}/access-token`。Logto 會檢查此連接器的授權。如果已儲存的存取權杖 (Access token) 過期，且有可用的重新整理權杖，Logto 會嘗試更新權杖。重新整理權杖會保留在 Secret Vault 中。
+
+```js
+const { LOGTO_USER_ID, CONNECTOR_ID, EXPECTED_GITHUB_USER_ID } = process.env;
+const tokenResponse = await fetch(
+  `${LOGTO_ENDPOINT}/api/users/${LOGTO_USER_ID}/social-connectors/${CONNECTOR_ID}/access-token`,
+  { headers: { Authorization: `Bearer ${managementToken}` } }
+);
+
+if (!tokenResponse.ok) {
+  const { code } = await tokenResponse.json();
+  const retryAfter = tokenResponse.headers.get('Retry-After');
+  const hint = retryAfter ? ` 請在 ${retryAfter} 秒後重試。` : '';
+  throw new Error(`取得權杖失敗（HTTP ${tokenResponse.status}，${code}）。${hint}`);
+}
+const { access_token: githubToken, identity_id: githubUserId } = await tokenResponse.json();
+```
+
+成功的回應會包含 GitHub 存取權杖，以及此權杖所屬 GitHub 帳戶的 ID。
+
+```json
+{
+  "access_token": "<github-access-token>",
+  "identity_id": "12345678"
+}
+```
+
+### 步驟 3：列出使用者的 GitHub 儲存庫 \{#list-the-users-github-repositories}
+
+確認權杖屬於預期的 GitHub 帳戶，然後呼叫 GitHub 的 `GET /user/repos` 端點。
+
+```js
+if (!githubUserId || githubUserId !== EXPECTED_GITHUB_USER_ID) {
+  throw new Error('已連結的 GitHub 帳戶已變更。請停止此工作。');
+}
+
+const reposResponse = await fetch('https://api.github.com/user/repos', {
+  headers: { Authorization: `Bearer ${githubToken}` },
+});
+if (!reposResponse.ok) {
+  throw new Error(`GitHub 要求失敗（HTTP ${reposResponse.status}）`);
+}
+const repositories = await reposResponse.json();
+console.log(repositories.map((repo) => repo.full_name));
+```
+
+這會列印使用者與 GitHub App 都能存取的第一頁儲存庫。
+
+<details>
+<summary>使用 Bash 執行完整範例</summary>
+
+請使用 `curl` 7.84 或更新版本，以及 `jq`，並設定與 JavaScript 範例相同的環境變數。
+
+```bash
+set -euo pipefail
+
+# 向 Logto 驗證工作者。
+basic_auth=$(printf '%s' "${APP_ID}:${APP_SECRET}" | base64 | tr -d '\n')
+management_token=$(
+  curl --fail --silent --show-error "${LOGTO_ENDPOINT}/oidc/token" \
+    --header @- \
+    --data-urlencode 'grant_type=client_credentials' \
+    --data-urlencode "resource=${MANAGEMENT_API_RESOURCE}" \
+    --data-urlencode 'scope=all' <<< "Authorization: Basic ${basic_auth}" | jq -er '.access_token'
+)
+
+# 從 Secret Vault 取得使用者的提供者權杖。
+if ! provider_response=$(
+  curl --fail-with-body --silent --show-error \
+    "${LOGTO_ENDPOINT}/api/users/${LOGTO_USER_ID}/social-connectors/${CONNECTOR_ID}/access-token" \
+    --write-out '%{onerror}%{stderr}HTTP %{response_code} (Retry-After: %header{retry-after})\n' \
+    --header @- <<< "Authorization: Bearer ${management_token}"
+); then
+  jq -r '.code // empty' <<< "${provider_response}" >&2
+  exit 1
+fi
+
+# 工作加入佇列後，使用者可能已連結其他 GitHub 帳戶。
+provider_user_id=$(jq -er '.identity_id' <<< "${provider_response}")
+if [[ "${provider_user_id}" != "${EXPECTED_GITHUB_USER_ID}" ]]; then
+  echo '已連結的 GitHub 帳戶已變更。請停止此工作。' >&2
+  exit 1
+fi
+
+github_token=$(jq -er '.access_token' <<< "${provider_response}")
+curl --fail --silent --show-error 'https://api.github.com/user/repos' \
+  --header @- <<< "Authorization: Bearer ${github_token}" | jq -r '.[].full_name'
+```
+
+</details>
+
+## 處理取得權杖時的錯誤 \{#handle-token-retrieval-errors}
+
+如果取得權杖失敗，請依據 HTTP 狀態碼和 Logto 錯誤代碼，決定工作者應採取的動作。
+
+| HTTP 狀態碼 | 處理方式                                                                                                                                                                                                                                                            |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `401`       | 若錯誤為 `secrets.third_party_token_set.access_token_expired`，請暫停工作，並在使用者[於你的應用程式中重新授權提供者](/secret-vault/federated-token-set#reauthentication-and-token-renewal)後重試取得權杖。若 Management API 權杖無效，請使用工作者的憑證重新取得。 |
+| `403`       | 停止工作。檢查應用程式的權限範圍 (Scope)、連接器授權，以及使用者是否已停權。                                                                                                                                                                                        |
+| `404`       | 停止工作。檢查使用者、已連結的身分，以及已儲存的權杖是否仍存在。                                                                                                                                                                                                    |
+| `429`       | 等待至少 `Retry-After` 標頭中的秒數，再重試。                                                                                                                                                                                                                       |
+
+## 撤銷存取權 \{#revoke-access}
+
+在 **應用程式 > 你的 M2M 應用程式 > 提供者權杖存取權** 中，關閉該連接器並確認。Logto 每次取得權杖時都會檢查授權。停用授權後，即使已有 Management API 權杖，取得權杖仍會失敗。工作者已取得的存取權杖 (Access token) 可能仍然有效，直到權杖過期或提供者將其撤銷為止。
+
+如果工作者的密鑰已外洩，請輪替密鑰並移除遭入侵的密鑰。已簽發且具有 `all` 權限的 Management API 權杖，在過期之前仍可管理授權。請檢查外洩期間對應用程式憑證、M2M 角色指派，以及提供者權杖授權所做的任何變更，因為這些變更可能在權杖過期後仍然有效。

@@ -1,0 +1,226 @@
+---
+slug: /secret-vault/retrieve-provider-tokens-from-backend
+title: 从后端获取提供商令牌
+description: 让后台工作进程使用 Logto Management API 获取用户存储在 Secret Vault 中的社交提供商访问令牌。
+---
+
+import Availability from '@components/Availability';
+
+<Availability cloud="comingSoon" oss="comingSoon" />
+
+即使用户已退出 Logto，你的应用也可能需要代表用户调用第三方 API。例如，开发者控制面板可能会每晚同步 GitHub 仓库，或者 AI 代理可能会在用户离开数小时后才完成任务。
+
+借助 Logto 的 Secret Vault，你的后端可以使用自己的机器对机器 (M2M) 凭据，通过 Management API 获取用户存储的提供商访问令牌 (Access token)。在可能的情况下，Logto 会自动刷新令牌。
+
+后端获取令牌功能支持可存储令牌的社交连接器 (Connector)。对于已登录的用户，[Account API 同时支持社交连接和企业单点登录 (SSO) 连接](/secret-vault/federated-token-set#token-retrieval)。
+
+## 设置提供商令牌访问权限 \{#set-up-provider-token-access}
+
+### 配置社交连接器 \{#configure-a-social-connector}
+
+1. 在 <CloudLink to="/connectors/social">控制台 > 连接器 (Connector) > 社交连接器</CloudLink> 中，选择一个[支持存储令牌的社交连接器](/secret-vault/federated-token-set#social-connectors)。
+2. 按照连接器 (Connector) 的设置指南，申请后端调用提供商 API 所需的权限范围或权限。如果提供商支持刷新令牌，请配置为签发刷新令牌，以便用户退出后 Logto 仍能续期访问权限。
+3. 启用**存储令牌以持续访问 API**，然后保存更改。
+
+让用户通过该连接器 (Connector) 登录，或[关联他们的账户](/end-user-flows/account-settings/by-account-api#link-a-new-social-connection)。如果他们在启用令牌存储之前就已关联账户，请让他们[重新授权](/secret-vault/federated-token-set#reauthentication-and-token-renewal)。你可以在控制台中[检查令牌存储状态](/secret-vault/federated-token-set#checking-token-storage-status)。
+
+### 在 Logto 中授权你的后端 \{#authorize-your-backend-in-logto}
+
+1. 在 <CloudLink to="/applications">控制台 > 应用程序</CloudLink> 中，为你的工作进程[创建一个机器对机器应用](/integrate-logto/interact-with-management-api/#create-an-m2m-app)，或打开此租户中由你拥有的现有 M2M 应用。
+2. 在**角色 (Roles)** 下，分配一个对 Logto Management API 具有 `all` 权限的角色。工作进程向 Logto 验证身份时会请求此权限范围。
+3. 在**提供商令牌访问权限**下，启用你配置的社交连接器 (Connector) 的访问权限并确认。复制其名称下方显示的**连接器 ID**。工作进程使用此 ID 请求通过该特定连接器 (Connector) 存储的令牌。
+
+:::caution
+`all` 权限还允许 M2M 应用自行授予对任何连接器 (Connector) 的访问权限。请仅将此权限分配给可信的后端。
+
+我们正在开发细粒度权限，以便将获取提供商令牌的权限与管理连接器 (Connector) 访问权限分开。
+:::
+
+### 确定用户和关联账户 \{#identify-the-user-and-linked-account}
+
+连接器 (Connector) 授权适用于通过该连接器 (Connector) 关联且存储了令牌的**所有用户**。将任务加入队列之前，请检查已登录用户是否有权执行请求的操作。使用可信的服务器端数据，将这些 ID 与任务一起保存。
+
+| 值            | 获取位置                                                                                                                                                                                                 |
+| ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Logto 用户 ID | 已登录用户在 Logto 中的 ID。                                                                                                                                                                             |
+| 连接器 ID     | M2M 应用的**提供商令牌访问权限**下显示的 ID。                                                                                                                                                            |
+| 提供商账户 ID | `GET /api/users/{userId}/identities/{target}` 返回的 `identity.userId` 字段，其中 `target` 是连接器 (Connector) 的[身份提供商名称](/connectors/connector-data-structure#target-identity-provider-name)。 |
+
+工作进程使用 Logto 用户 ID 和连接器 ID 获取令牌。调用提供商 API 之前，请将返回的 `identity_id` 与已保存的提供商账户 ID 进行比较。如果两者不同，用户可能关联了其他账户。请停止任务，以免对错误的账户执行操作。
+
+## 示例：获取令牌并调用 GitHub \{#retrieve-the-token-and-call-github}
+
+要每晚为开发者控制面板同步仓库，工作进程会使用两个令牌。它的 **Management API 令牌**用于向 Logto 请求用户存储的令牌。**GitHub 访问令牌 (Access token)**用于代表用户列出仓库。
+
+```mermaid
+sequenceDiagram
+    participant Worker as 你的后端
+    participant Logto
+    participant GitHub
+    Worker->>Logto: 使用 M2M 凭据进行身份验证
+    Logto-->>Worker: Management API 令牌
+    Worker->>Logto: 请求用户和连接器的令牌
+    opt 存储的令牌已过期且有可用的刷新令牌
+        Logto->>GitHub: 刷新用户的访问令牌 (Access token)
+        GitHub-->>Logto: 新令牌集
+    end
+    Logto-->>Worker: GitHub 访问令牌 (Access token) 和账户 ID
+    Worker->>GitHub: 使用 GitHub 令牌列出仓库
+    GitHub-->>Worker: 可访问的仓库
+```
+
+### 配置你的 GitHub App \{#configure-your-github-app}
+
+按照 [GitHub App 设置指南](/integrations/github-app#get-started)，将 GitHub App 连接到 Logto。使用以下设置来列出仓库。
+
+| 位置                         | 设置                       | 配置内容                                                                                           |
+| ---------------------------- | -------------------------- | -------------------------------------------------------------------------------------------------- |
+| GitHub App                   | 仓库权限                   | 只需**元数据**的**只读**访问权限即可列出仓库。                                                     |
+| GitHub App                   | 安装                       | 将应用安装到账户或组织（仓库归其所有），并选择要包含的仓库。                                       |
+| GitHub App                   | **令牌授权到期**           | 保持启用，以便 GitHub 签发刷新令牌；访问令牌 (Access token) 过期时，Logto 可以使用此令牌进行刷新。 |
+| Logto 社交连接器 (Connector) | **权限范围 (Scope)**       | 留空。在 GitHub App 设置中配置仓库权限。                                                           |
+| Logto 社交连接器 (Connector) | **存储令牌以持续访问 API** | 启用此选项，以便 Logto 将用户令牌存储在 Secret Vault 中。                                          |
+
+让用户使用 GitHub 登录，或[关联他们的 GitHub 账户](/integrations/github-app#link-or-unlink-a-github-account)。确保你的 [M2M 应用有权访问此连接器 (Connector)](#authorize-your-backend-in-logto)。
+
+[查询关联账户](#identify-the-user-and-linked-account)时，将 `github` 用作连接器 (Connector) 的 `target`。将返回的 `identity.userId` 与任务一起保存。
+
+在单个 Node.js 模块 (`.mjs`) 中依次运行以下三个 JavaScript 代码片段。这些代码片段会从环境变量中读取工作进程的配置和已保存的任务值。
+
+### 步骤 1：获取 Management API 令牌 \{#get-a-management-api-token}
+
+将 Logto M2M 应用的 ID 和密钥分别用作 `APP_ID` 和 `APP_SECRET`。使用[客户端凭据授权](/quick-starts/m2m#request-an-access-token)请求 `all` 权限范围。
+
+对于 Logto Cloud，将 `LOGTO_ENDPOINT` 设置为 `https://<tenant-id>.logto.app`，并将 `MANAGEMENT_API_RESOURCE` 设置为 `https://<tenant-id>.logto.app/api`。对于自托管的 Logto，请使用你的部署端点和 [Management API 标识符](/integrate-logto/interact-with-management-api/#what-is-logto-management-api)。
+
+```js
+const { LOGTO_ENDPOINT, MANAGEMENT_API_RESOURCE, APP_ID, APP_SECRET } = process.env;
+const credentials = Buffer.from(`${APP_ID}:${APP_SECRET}`).toString('base64');
+
+const response = await fetch(`${LOGTO_ENDPOINT}/oidc/token`, {
+  method: 'POST',
+  headers: { Authorization: `Basic ${credentials}` },
+  body: new URLSearchParams({
+    grant_type: 'client_credentials',
+    resource: MANAGEMENT_API_RESOURCE,
+    scope: 'all',
+  }),
+});
+
+if (!response.ok) {
+  throw new Error(`工作进程身份验证失败 (HTTP ${response.status})`);
+}
+const { access_token: managementToken } = await response.json();
+```
+
+### 步骤 2：获取用户的 GitHub 访问令牌 \{#retrieve-the-users-github-access-token}
+
+将任务中保存的 Logto 用户 ID 和连接器 ID 分别设置为 `LOGTO_USER_ID` 和 `CONNECTOR_ID`。将已保存的 GitHub 账户 ID 设置为 `EXPECTED_GITHUB_USER_ID`。
+
+将 Management API 令牌发送到 `GET /api/users/{userId}/social-connectors/{connectorId}/access-token`。Logto 会检查此连接器 (Connector) 的授权。如果存储的访问令牌 (Access token) 已过期且有可用的刷新令牌，Logto 会尝试刷新。刷新令牌会继续保存在 Secret Vault 中。
+
+```js
+const { LOGTO_USER_ID, CONNECTOR_ID, EXPECTED_GITHUB_USER_ID } = process.env;
+const tokenResponse = await fetch(
+  `${LOGTO_ENDPOINT}/api/users/${LOGTO_USER_ID}/social-connectors/${CONNECTOR_ID}/access-token`,
+  { headers: { Authorization: `Bearer ${managementToken}` } }
+);
+
+if (!tokenResponse.ok) {
+  const { code } = await tokenResponse.json();
+  const retryAfter = tokenResponse.headers.get('Retry-After');
+  const hint = retryAfter ? ` 请在 ${retryAfter} 秒后重试。` : '';
+  throw new Error(`获取令牌失败 (HTTP ${tokenResponse.status}, ${code})。${hint}`);
+}
+const { access_token: githubToken, identity_id: githubUserId } = await tokenResponse.json();
+```
+
+成功的响应会包含 GitHub 访问令牌 (Access token) 以及该令牌所属的 GitHub 账户 ID。
+
+```json
+{
+  "access_token": "<github-access-token>",
+  "identity_id": "12345678"
+}
+```
+
+### 步骤 3：列出用户的 GitHub 仓库 \{#list-the-users-github-repositories}
+
+检查令牌是否属于预期的 GitHub 账户，然后调用 GitHub 的 `GET /user/repos` 端点。
+
+```js
+if (!githubUserId || githubUserId !== EXPECTED_GITHUB_USER_ID) {
+  throw new Error('关联的 GitHub 账户已更改。请停止此任务。');
+}
+
+const reposResponse = await fetch('https://api.github.com/user/repos', {
+  headers: { Authorization: `Bearer ${githubToken}` },
+});
+if (!reposResponse.ok) {
+  throw new Error(`GitHub 请求失败 (HTTP ${reposResponse.status})`);
+}
+const repositories = await reposResponse.json();
+console.log(repositories.map((repo) => repo.full_name));
+```
+
+这会输出用户和 GitHub App 均可访问的第一页仓库。
+
+<details>
+<summary>在 Bash 中运行完整示例</summary>
+
+使用 `curl` 7.84 或更高版本以及 `jq`，并设置与 JavaScript 示例相同的环境变量。
+
+```bash
+set -euo pipefail
+
+# 对工作进程进行身份验证，以便其访问 Logto。
+basic_auth=$(printf '%s' "${APP_ID}:${APP_SECRET}" | base64 | tr -d '\n')
+management_token=$(
+  curl --fail --silent --show-error "${LOGTO_ENDPOINT}/oidc/token" \
+    --header @- \
+    --data-urlencode 'grant_type=client_credentials' \
+    --data-urlencode "resource=${MANAGEMENT_API_RESOURCE}" \
+    --data-urlencode 'scope=all' <<< "Authorization: Basic ${basic_auth}" | jq -er '.access_token'
+)
+
+# 从 Secret Vault 获取用户的提供商令牌。
+if ! provider_response=$(
+  curl --fail-with-body --silent --show-error \
+    "${LOGTO_ENDPOINT}/api/users/${LOGTO_USER_ID}/social-connectors/${CONNECTOR_ID}/access-token" \
+    --write-out '%{onerror}%{stderr}HTTP %{response_code} (Retry-After: %header{retry-after})\n' \
+    --header @- <<< "Authorization: Bearer ${management_token}"
+); then
+  jq -r '.code // empty' <<< "${provider_response}" >&2
+  exit 1
+fi
+
+# 自任务加入队列以来，用户可能关联了其他 GitHub 账户。
+provider_user_id=$(jq -er '.identity_id' <<< "${provider_response}")
+if [[ "${provider_user_id}" != "${EXPECTED_GITHUB_USER_ID}" ]]; then
+  echo '关联的 GitHub 账户已更改。请停止此任务。' >&2
+  exit 1
+fi
+
+github_token=$(jq -er '.access_token' <<< "${provider_response}")
+curl --fail --silent --show-error 'https://api.github.com/user/repos' \
+  --header @- <<< "Authorization: Bearer ${github_token}" | jq -r '.[].full_name'
+```
+
+</details>
+
+## 处理令牌获取错误 \{#handle-token-retrieval-errors}
+
+如果获取失败，请根据 HTTP 状态和 Logto 错误代码决定工作进程应采取的操作。
+
+| HTTP 状态 | 操作                                                                                                                                                                                                                                                            |
+| --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `401`     | 对于 `secrets.third_party_token_set.access_token_expired`，请暂停任务，并在用户[于你的应用中续期提供商授权](/secret-vault/federated-token-set#reauthentication-and-token-renewal)后重试获取令牌。如果 Management API 令牌无效，请使用工作进程的凭据获取新令牌。 |
+| `403`     | 停止任务。检查应用的权限范围、连接器 (Connector) 授权，以及用户是否已被暂停。                                                                                                                                                                                   |
+| `404`     | 停止任务。检查用户、关联身份和存储的令牌是否仍然存在。                                                                                                                                                                                                          |
+| `429`     | 至少等待 `Retry-After` 标头中指定的秒数，然后再重试。                                                                                                                                                                                                           |
+
+## 撤销访问权限 \{#revoke-access}
+
+在**应用程序 > 你的 M2M 应用 > 提供商令牌访问权限**中，关闭该连接器 (Connector) 并确认。Logto 会在每次获取令牌时检查授权。关闭授权后，即使已有 Management API 令牌，获取令牌也会失败。工作进程已经获取的访问令牌 (Access token) 可能仍会有效，直到令牌过期或提供商将其撤销。
+
+如果工作进程的密钥泄露，请轮换密钥并移除已泄露的密钥。已签发且具有 `all` 权限的 Management API 令牌在过期前仍可管理授权。请检查泄露期间对应用凭据、M2M 角色分配和提供商令牌授权所做的任何更改，因为这些更改可能会在令牌过期后继续生效。

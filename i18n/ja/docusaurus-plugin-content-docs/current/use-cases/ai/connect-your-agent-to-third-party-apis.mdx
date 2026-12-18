@@ -9,111 +9,116 @@ import ExploreAiSolutions from './fragments/_explore-ai-solutions.mdx';
 
 <ExploreAiSolutions />
 
-このガイドでは、AI エージェントがユーザーの代理としてサードパーティ API（例： Google Calendar、GitHub など）へアクセスできるようにする方法を説明します。Logto のソーシャルコネクターと Secret Vault を活用することで、アクセス トークン (Access token) を安全に保存・管理し、ユーザーに再認証を繰り返し求めることなく、エージェントが自動タスクを実行できるようになります。
+このガイドでは、ユーザーに代わって AI エージェントがサードパーティ API（Google Calendar、GitHub など）にアクセスできるようにする方法を説明します。Logto のソーシャルコネクターと Secret Vault を活用することで、アクセス トークンを安全に保存・管理でき、ユーザーに何度も再認証を求めることなく、エージェントがタスクを自動化できます。
 
-このガイドで学べること：
+次の方法を学びます：
 
-- サードパーティトークン保存付きのソーシャルコネクターの設定方法
-- 初回サインイン時に最小限の権限 (Permission) をリクエストする方法
-- 必要に応じて追加の権限 (Permission) を段階的にリクエストする方法
-- 保存されたトークンを取得し、サードパーティ API へアクセスする方法
+- サードパーティのトークン保存を有効にして、ソーシャルコネクターを設定する。
+- 初回サインイン時に必要最小限の権限をリクエストする。
+- 必要に応じて、追加の権限を段階的にリクエストする。
+- 保存されたトークンを取得して、サードパーティ API にアクセスする。
 
-## なぜ AI エージェントにサードパーティ API アクセスが必要なのか \{#why-your-ai-agent-needs-third-party-api-access}
+## AI エージェントにサードパーティ API へのアクセスが必要な理由 \{#why-your-ai-agent-needs-third-party-api-access}
 
-AI エージェントは、外部サービスと連携してタスクを自動化する用途が増えています。例えば：
+AI エージェントは、外部サービスとのやり取りが必要なタスクを自動化するために、ますます活用されています。例えば：
 
-- **📅 カレンダー管理**：AI エージェントが Google Calendar で自動的に会議をスケジューリングしたり、イベントを追加・調整できます。
-- **📧 メール自動化**：Gmail API を使ってフォローアップメールを送信したり、受信箱を整理したり、返信を下書きできます。
-- **💻 コード管理**：GitHub の issue 作成、プルリクエストのレビュー、リポジトリ管理などが可能です。
-- **📁 ファイル管理**：Google Drive や Dropbox でファイルのアップロード、整理、共有ができます。
+- **📅 カレンダー管理**：AI エージェントは Google Calendar で会議を自動的にスケジュールしたり、イベントを追加したり、予定を変更したりできます。
+- **📧 メールの自動化**：Gmail API を使ってフォローアップメールを送信したり、受信トレイを整理したり、返信の下書きを作成したりできます。
+- **💻 コード管理**：GitHub の issue を作成したり、プルリクエストをレビューしたり、リポジトリを管理したりできます。
+- **📁 ファイル管理**：Google Drive や Dropbox でファイルをアップロード、整理、共有したりできます。
 
-これらのタスクを実行するには、AI エージェントがユーザーの許可を得たサードパーティ API へ安全にアクセスする必要があり、OAuth トークンを正しく安全に扱うことが求められます。
+これらのタスクを実行するには、AI エージェントがユーザーの認可を受けたサードパーティ API に安全にアクセスする必要があります。そのため、OAuth トークンを正しく安全に取り扱うことが重要です。
 
-## 仕組みの概要 \{#how-it-works}
+## 仕組み \{#how-it-works}
 
-フローの概要は以下の通りです：
+フローの概要は次のとおりです：
 
 ```mermaid
 sequenceDiagram
-    participant User
+    participant User as ユーザー
     participant Agent as AI エージェント
     participant Logto
     participant Google as サードパーティプロバイダー<br/>(例：Google)
 
     rect rgba(200, 230, 200, 0.5)
-        Note over User, Google: ユーザーがサードパーティプロバイダーに権限 (Permission) を付与
-        User->>Agent: 「明日 15 時にカレンダーへ会議を追加して」
-        Agent->>User: Google Calendar へのアクセスが必要です。認可 (Authorization) をお願いします
-        User->>Agent: Google 認可 (Authorization) を開始
-        Agent->>Logto: ソーシャル認証 (Authentication) を開始
-        Logto->>Google: Google へリダイレクト
-        User->>Google: 認証 (Authentication)・権限 (Permission) 付与
-        Google->>Logto: 認可コード返却
-        Logto->>Google: コードをトークンへ交換
-        Logto->>Logto: トークンを Secret Vault へ保存
-        Logto->>Agent: 認証 (Authentication) 結果返却
+        Note over User, Google: ユーザーがサードパーティプロバイダーに権限を付与
+        User->>Agent: 「明日の午後 3 時にカレンダーへ会議を追加して」
+        Agent->>User: Google Calendar へのアクセスが必要です。認可してください
+        User->>Agent: Google の認可を開始
+        Agent->>Logto: ソーシャル検証を開始
+        Logto->>Google: Google にリダイレクト
+        User->>Google: 認証して権限を付与
+        Google->>Logto: 認可コードを返す
+        Logto->>Google: コードをトークンと交換
+        Logto->>Logto: Secret Vault にトークンを保存
+        Logto->>Agent: 検証結果を返す
     end
 
     rect rgba(200, 200, 230, 0.5)
-        Note over User, Google: AI エージェントによるタスク実行
-        Agent->>Logto: Google アクセス トークン (Access token) 取得
-        Logto->>Agent: アクセス トークン (Access token) 返却
-        Agent->>Google: Google Calendar API 呼び出し
-        Google->>Agent: 成功返却
-        Agent->>User: 「完了！カレンダーに会議を追加しました。」
+        Note over User, Google: AI エージェントによるタスクの実行
+        Agent->>Logto: Google のアクセス トークンを取得
+        Logto->>Agent: アクセス トークンを返す
+        Agent->>Google: Google Calendar API を呼び出す
+        Google->>Agent: 成功を返す
+        Agent->>User: 「完了しました！ カレンダーに会議を追加しました。」
     end
 ```
 
-1. **ユーザーがタスクを依頼**：ユーザーが AI エージェントにサードパーティ API アクセスが必要なタスク（例：カレンダーイベント追加）を依頼します。
-2. **認可 (Authorization) の促し**：エージェントがサードパーティアクセスの必要性を検知し、ユーザーに認可 (Authorization) を促します。
-3. **トークン保存**：ユーザーが認可 (Authorization) すると、Logto がアクセス トークン (Access token) とリフレッシュ トークン (Refresh token) を Secret Vault に安全に保存します。
-4. **タスク実行**：エージェントが保存されたトークンを取得し、サードパーティ API を呼び出してタスクを完了します。
+1. **ユーザーがタスクを依頼する**：ユーザーは、サードパーティ API へのアクセスが必要なタスク（例：カレンダーイベントの追加）を AI エージェントに依頼します。
+2. **認可プロンプト**：エージェントはサードパーティへのアクセスが必要だと判断し、ユーザーに認可を求めます。
+3. **トークンの保存**：ユーザーの認可後、Logto はアクセス トークンとリフレッシュ トークンを Secret Vault に安全に保存します。
+4. **タスクの実行**：エージェントは保存されたトークンを取得し、サードパーティ API を呼び出してタスクを完了します。
 
-一度認可 (Authorization) されれば、ユーザーは再認可なしで複数のタスクを実行できます。Logto はトークンを安全に保存し、必要に応じて自動でリフレッシュするため、AI エージェントとのやり取りがシームレスになります。
+一度認可すれば、ユーザーは再度認可しなくても複数のタスクを実行できます。Logto はトークンを安全に保存し、必要に応じて自動的に更新するため、AI エージェントとの継続的なやり取りをシームレスに行えます。
 
 ## 前提条件 \{#prerequisites}
 
-始める前に、以下を用意してください：
+開始する前に、次のものを用意してください：
 
-- [Logto Cloud](https://cloud.logto.io)（または自己ホスト型 Logto v1.31 以上）のテナント
-- API アクセス権を持つサードパーティプロバイダーアカウント（例： [Google Cloud Console](https://console.cloud.google.com)）
-- Logto SDK と連携済みの AI エージェントアプリケーション（ユーザーが AI エージェントにサインインできること）
+- [Logto Cloud](https://cloud.logto.io) テナント（またはセルフホスト型 Logto v1.31 以降）
+- API にアクセスできるサードパーティプロバイダーのアカウント（例：[Google Cloud Console](https://console.cloud.google.com)）
+- Logto SDK と統合された AI エージェントアプリケーション（ユーザーが AI エージェントにサインインできること）
 
-## トークン保存付きソーシャルコネクターの設定 \{#set-up-social-connector-with-token-storage}
+## トークン保存を有効にしたソーシャルコネクターを設定する \{#set-up-social-connector-with-token-storage}
 
-AI エージェントがサードパーティ API へアクセスできるようにするには、トークン保存を有効にしたソーシャルコネクターを設定する必要があります。これにより、ユーザーが AI エージェントとのやり取りの中でサードパーティサービスを認可 (Authorization) した際に、Logto がアクセス トークン (Access token) を保存・管理できるようになります。
+AI エージェントがサードパーティ API にアクセスできるようにするには、トークン保存を有効にしたソーシャルコネクターを設定する必要があります。これにより、ユーザーが AI エージェントとのやり取り中にサードパーティサービスを認可したときに、Logto がアクセス トークンを保存・管理できます。
 
-ここでは Google を例に説明します：
+例として Google を使用します：
 
-1. <CloudLink to="/connectors/social">コンソール > コネクター > ソーシャルコネクター</CloudLink> へ移動します。
+1. <CloudLink to="/connectors/social">コンソール > コネクター > ソーシャルコネクター</CloudLink> に移動します。
 2. **ソーシャルコネクターを追加** をクリックし、**Google** を選択します。
-3. [Google コネクター設定ガイド](/integrations/google) に従って OAuth クライアント認証情報を設定します。
-4. コネクター設定で以下を行います：
-   - **永続的な API アクセスのためにトークンを保存** を有効にし、トークンを Secret Vault に保存します。
-   - **プロンプト** に `consent` を含め、ユーザーに権限 (Permission) リクエスト画面を必ず表示します。
-   - **オフラインアクセス** を有効にし、長期間有効な API アクセス用のリフレッシュ トークン (Refresh token) を受け取ります。
+3. [Google コネクターの設定ガイド](/integrations/google)に従って、OAuth クライアントの認証情報を設定します。
+4. コネクターの設定で次の項目を行います：
+   - **永続的な API アクセス用にトークンを保存** を有効にして、Secret Vault にトークンを保存します。
+   - ユーザーに権限リクエストが表示されるよう、**プロンプト** に `consent` を含めます。
+   - 長期間の API アクセスに必要なリフレッシュ トークンを受け取るため、**オフラインアクセス** を有効にします。
 5. 変更を保存します。
 
 :::info
-このコネクターをサインイン体験に追加する必要はありません。コネクターは、AI エージェントがサードパーティ API へアクセスする際のオンデマンド認可 (Authorization) 用に使用され、ユーザーのサインインには使いません。
+このコネクターをサインイン体験に追加する必要はありません。コネクターは、ユーザーのサインインではなく、AI エージェントがサードパーティ API にアクセスする必要があるときのオンデマンド認可に使用されます。
 :::
 
-## 認可 (Authorization) をリクエストしサードパーティ API へアクセスする \{#request-authorization-and-access-third-party-apis}
+## 認可をリクエストしてサードパーティ API にアクセスする \{#request-authorization-and-access-third-party-apis}
 
-AI エージェントがサードパーティ API（例：Google Calendar）へアクセスする必要がある場合、まずユーザーがすでに認可 (Authorization) しているか確認します。未認可の場合は、ユーザーに認可 (Authorization) を促します。
+AI エージェントがサードパーティ API（例：Google Calendar）にアクセスする必要がある場合、まずユーザーがすでにアクセスを認可しているか確認します。まだ認可していない場合は、ユーザーに認可を求めます。
 
-:::info アカウント API を有効化
-進める前に、<CloudLink to="/sign-in-experience/account-center">コンソール > サインイン & アカウント > アカウントセンター</CloudLink> で Account API を有効にしてください。 [Account API の有効化方法](/end-user-flows/account-settings/by-account-api#how-to-enable-account-api) もご参照ください。
+以下の手順では、ファーストパーティアプリケーションと、サインイン済みユーザーの `identities` スコープを持つ Logto アクセス トークンを使用します。ユーザーのサインアウト後にエージェントがジョブを実行する場合は、[バックエンドからプロバイダートークンを取得する](/secret-vault/retrieve-provider-tokens-from-backend)を参照してください。
+
+:::info Account API を有効にする
+
+{/* prettier-ignore */}
+<CloudLink to="/sign-in-experience/account-center">コンソール > サインインとアカウント > アカウントセンター</CloudLink> で Account API を有効にします。[Account API
+の有効化](/end-user-flows/account-settings/by-account-api#how-to-enable-account-api)の詳細をご覧ください。
 :::
 
-### ステップ 1: 既存の認可 (Authorization) を確認 \{#step-1-check-for-existing-authorization}
+### ステップ 1：既存の認可を確認する \{#step-1-check-for-existing-authorization}
 
-まず、保存済みのアクセス トークン (Access token) を取得し、ユーザーがすでに認可 (Authorization) しているか確認します：
+この例では、ユーザーが[Google アカウントをリンク済み](/end-user-flows/account-settings/by-account-api#link-a-new-social-connection)であることを前提としています。そのアカウントに保存されているアクセス トークンを取得します。Logto は[可能な場合にトークンを更新します](/secret-vault/federated-token-set#token-rotation)。
 
 ```tsx
 async function getGoogleAccessToken(userAccessToken: string) {
   const response = await fetch(
-    'https://[tenant-id].logto.app/my-account/identities/google/access-token',
+    'https://[tenant-id].logto.app/api/my-account/identities/google/access-token',
     {
       headers: {
         Authorization: `Bearer ${userAccessToken}`,
@@ -121,22 +126,35 @@ async function getGoogleAccessToken(userAccessToken: string) {
     }
   );
 
+  if (response.status === 404) {
+    return;
+  }
+  if (!response.ok) {
+    const error = await response.json().catch(() => undefined);
+    if (
+      response.status === 401 &&
+      error?.code === 'secrets.third_party_token_set.access_token_expired'
+    ) {
+      return;
+    }
+    throw new Error(`トークンの取得に失敗しました (HTTP ${response.status})`);
+  }
   return response.json();
 }
 ```
 
-### ステップ 2: 必要に応じて認可 (Authorization) をリクエスト \{#step-2-request-authorization-if-needed}
+### ステップ 2：必要に応じて認可をリクエストする \{#step-2-request-authorization-if-needed}
 
-トークンが存在しない場合や期限切れの場合、またはアクセス トークン (Access token) のスコープを拡張したい場合は、Logto の [Social Verification API](/secret-vault/federated-token-set#reauthentication-and-token-renewal) を使って認可 (Authorization) フローを開始します：
+リンク済みアカウントにトークンが保存されていない場合、プロバイダーの認可が期限切れの場合、またはエージェントに追加の権限が必要な場合は、[ユーザーにアクセスの認可を求めます](/secret-vault/federated-token-set#reauthentication-and-token-renewal)。カスタムスコープを指定する場合は、Google コネクターのデフォルトスコープも含めてください。
 
 ```tsx
 async function requestGoogleAuthorization(userAccessToken: string, scopes: string) {
-  // CSRF 対策のためランダムな state を生成
+  // CSRF 対策としてランダムな state を生成
   const state = crypto.randomUUID();
   sessionStorage.setItem('oauth_state', state);
 
-  // ソーシャル認証 (Authentication) を開始
-  const response = await fetch('https://[tenant-id].logto.app/api/verification/social', {
+  // ソーシャル検証を開始
+  const response = await fetch('https://[tenant-id].logto.app/api/verifications/social', {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${userAccessToken}`,
@@ -146,23 +164,26 @@ async function requestGoogleAuthorization(userAccessToken: string, scopes: strin
       connectorId: '<google_connector_id>',
       state,
       redirectUri: 'https://your-ai-agent.com/callback',
-      scope: scopes,
+      scope: `openid profile email ${scopes}`,
     }),
   });
 
+  if (!response.ok) {
+    throw new Error(`認可を開始できませんでした (HTTP ${response.status})`);
+  }
   const { verificationRecordId, authorizationUri } = await response.json();
 
-  // verificationRecordId を後で使うため保存
+  // 後で使用する verificationRecordId を保存
   sessionStorage.setItem('verificationRecordId', verificationRecordId);
 
-  // ユーザーを Google へリダイレクトし認可 (Authorization) を促す
+  // 認可のため、ユーザーを Google にリダイレクト
   window.location.href = authorizationUri;
 }
 ```
 
-### ステップ 3: 認可 (Authorization) コールバックの処理 \{#step-3-handle-the-authorization-callback}
+### ステップ 3：認可コールバックを処理する \{#step-3-handle-the-authorization-callback}
 
-ユーザーが権限 (Permission) を付与すると、Google からアプリへリダイレクトされます。認証 (Authentication) を完了し、トークンを保存します：
+ユーザーが権限を付与すると、Google はアプリにリダイレクトします。検証を完了し、トークンを保存します：
 
 ```tsx
 async function handleAuthorizationCallback(
@@ -174,39 +195,53 @@ async function handleAuthorizationCallback(
   const code = callbackParams.get('code');
   const state = callbackParams.get('state');
 
-  // state を検証し CSRF 攻撃を防止
-  if (state !== storedState) {
-    throw new Error('Invalid state parameter');
+  // CSRF 攻撃を防ぐため state を検証
+  if (!verificationRecordId || !code || !state || state !== storedState) {
+    throw new Error('認可コールバックが無効です');
   }
 
-  // 認可 (Authorization) を検証
-  await fetch('https://[tenant-id].logto.app/api/verification/social/verify', {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${userAccessToken}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      verificationRecordId,
-      connectorData: {
-        code,
-        state,
-        redirectUri: 'https://your-ai-agent.com/callback',
+  // 認可を検証
+  const verification = await fetch(
+    'https://[tenant-id].logto.app/api/verifications/social/verify',
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${userAccessToken}`,
+        'Content-Type': 'application/json',
       },
-    }),
-  });
+      body: JSON.stringify({
+        verificationRecordId,
+        connectorData: {
+          code,
+          state,
+          redirectUri: 'https://your-ai-agent.com/callback',
+        },
+      }),
+    }
+  );
 
-  // トークンを Logto の Secret Vault に保存
-  await fetch('https://[tenant-id].logto.app/my-account/identities/google/access-token', {
-    method: 'PUT',
-    headers: {
-      Authorization: `Bearer ${userAccessToken}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      verificationRecordId,
-    }),
-  });
+  if (!verification.ok) {
+    throw new Error(`検証に失敗しました (HTTP ${verification.status})`);
+  }
+
+  // Logto の Secret Vault にトークンを保存
+  const update = await fetch(
+    'https://[tenant-id].logto.app/api/my-account/identities/google/access-token',
+    {
+      method: 'PUT',
+      headers: {
+        Authorization: `Bearer ${userAccessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        verificationRecordId,
+      }),
+    }
+  );
+
+  if (!update.ok) {
+    throw new Error(`トークンの更新に失敗しました (HTTP ${update.status})`);
+  }
 
   // 後処理
   sessionStorage.removeItem('verificationRecordId');
@@ -214,114 +249,103 @@ async function handleAuthorizationCallback(
 }
 ```
 
-### ステップ 4: サードパーティ API を呼び出す \{#step-4-call-the-third-party-api}
+### ステップ 4：サードパーティ API を呼び出す \{#step-4-call-the-third-party-api}
 
-これで AI エージェントはトークンを取得し、API を呼び出せます：
+リンク済みの Google アカウントには、有効なトークンがあっても `openid profile email` の権限しかない場合があります。保存されたトークンがない場合、または Google からトークンに必要なスコープがないと報告された場合は、[イベントを作成する](https://developers.google.com/workspace/calendar/api/v3/reference/events/insert)ために `calendar.events` をリクエストします。
 
 ```tsx
+type EventDetails = {
+  summary: string;
+  start: { dateTime: string };
+  end: { dateTime: string };
+};
+
 async function addCalendarEvent(userAccessToken: string, eventDetails: EventDetails) {
-  // 保存済みの Google アクセス トークン (Access token) を取得
+  const calendarScope = 'https://www.googleapis.com/auth/calendar.events';
   const tokenData = await getGoogleAccessToken(userAccessToken);
 
   if (!tokenData) {
-    // ユーザーが未認可の場合、calendar スコープで認可 (Authorization) をリクエスト
-    await requestGoogleAuthorization(
-      userAccessToken,
-      'https://www.googleapis.com/auth/calendar.events'
-    );
-    return; // リダイレクト後に続行
+    await requestGoogleAuthorization(userAccessToken, calendarScope);
+    return;
   }
 
-  // Google Calendar API を呼び出す
   const response = await fetch('https://www.googleapis.com/calendar/v3/calendars/primary/events', {
     method: 'POST',
     headers: {
-      Authorization: `Bearer ${tokenData.accessToken}`,
+      Authorization: `Bearer ${tokenData.access_token}`,
       'Content-Type': 'application/json',
     },
     body: JSON.stringify(eventDetails),
   });
 
-  return response.json();
-}
-```
+  if (response.ok) {
+    return response.json();
+  }
 
-Logto はトークンの自動リフレッシュに対応しています。アクセス トークン (Access token) が期限切れでもリフレッシュ トークン (Refresh token) が存在すれば、取得エンドポイント呼び出し時に新しいアクセス トークン (Access token) を自動で取得します。
-
-## 追加の権限 (Permission) をリクエストする \{#request-additional-permissions}
-
-AI エージェントがより多くのタスクを担う場合、追加の権限 (Permission) をリクエストする必要が出てきます。例えば、ユーザーが最初はカレンダーの読み取りのみを許可していたが、イベント作成も希望する場合は書き込み権限 (Permission) が必要です。
-
-### なぜ段階的な認可 (Authorization) が重要なのか \{#why-incremental-authorization}
-
-- **より良いユーザー体験**：ユーザーは必要な理由が明確な場合、権限 (Permission) を承認しやすくなります。
-- **高いコンバージョン率**：最初に求める権限 (Permission) を最小限にすることで摩擦が減ります。
-- **信頼構築**：必要な権限 (Permission) のみを求めるアプリは信頼されやすいです。
-
-### 例：読み取りから書き込み権限 (Permission) へのアップグレード \{#example-upgrading-from-read-to-write-access}
-
-```tsx
-async function createCalendarEvent(userAccessToken: string, eventDetails: EventDetails) {
-  const tokenData = await getGoogleAccessToken(userAccessToken);
-
-  if (!tokenData) {
-    // まだ認可 (Authorization) されていない場合、カレンダー書き込み権限 (Permission) を直接リクエスト
-    await requestGoogleAuthorization(userAccessToken, 'https://www.googleapis.com/auth/calendar');
+  const body = await response.json().catch(() => undefined);
+  if (
+    response.status === 403 &&
+    body?.error?.details?.some(
+      ({ reason }: { reason?: string }) => reason === 'ACCESS_TOKEN_SCOPE_INSUFFICIENT'
+    )
+  ) {
+    await requestGoogleAuthorization(userAccessToken, calendarScope);
     return;
   }
 
-  // イベント作成を試みる
-  const response = await fetch('https://www.googleapis.com/calendar/v3/calendars/primary/events', {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${tokenData.accessToken}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify(eventDetails),
-  });
-
-  if (response.status === 403) {
-    // 権限 (Permission) 不足の場合、追加スコープをリクエスト
-    await requestGoogleAuthorization(
-      userAccessToken,
-      'https://www.googleapis.com/auth/calendar' // カレンダー全体アクセス
-    );
-    return;
-  }
-
-  return response.json();
+  throw new Error(
+    body?.error?.message ?? `Google Calendar リクエストに失敗しました (HTTP ${response.status})`
+  );
 }
 ```
+
+権限を求める前に、エラーの理由を確認してください。Google Calendar は、レート制限など[他のエラー](https://developers.google.com/workspace/calendar/api/guides/errors)でも `403` を返します。
+
+ユーザーをリダイレクトする前に、保留中のイベントを保存します。アクセスが許可された場合は、[ステップ 3 のコールバック](#step-3-handle-the-authorization-callback)を完了し、`addCalendarEvent` を再度呼び出します。拒否された場合は処理を中止し、イベントを作成できなかった理由を説明します。
+
+## 追加の権限をリクエストする \{#request-additional-permissions}
+
+権限が必要なタスクをユーザーが初めて依頼したときに、その権限をリクエストします。この方法は段階的な認可と呼ばれます。
+
+### 段階的な認可を行う理由 \{#why-incremental-authorization}
+
+- **ユーザー体験の向上**：必要な理由がその場でわかると、ユーザーは権限を許可しやすくなります。
+- **コンバージョン率の向上**：最初に求める権限を少なくすることで、手間を減らせます。
+- **信頼の構築**：必要な権限だけを求めるアプリケーションは、ユーザーの信頼を得られます。
+
+### 例：読み取りアクセスから書き込みアクセスへの切り替え \{#example-upgrading-from-read-to-write-access}
+
+エージェントが今後の会議を一覧表示できるよう、ユーザーが `calendar.events.readonly` を許可したとします。ユーザーが会議のスケジュールを依頼したとき、[ステップ 4 の例](#step-4-call-the-third-party-api)では `calendar.events` をリクエストします。このスコープにより、エージェントはユーザーのカレンダー全体へのアクセスを求めずに、イベントの読み取りと書き込みができます。
 
 :::tip
-追加スコープをリクエストする際、ユーザーには新たに必要な権限 (Permission) のみが同意画面 (Consent screen) に表示されます。既存の権限 (Permission) は保持されます。
+カスタムの `scope` は、コネクターに設定されたスコープを上書きします。新しい権限に加えて、エージェントが引き続き必要とする権限も含めてください。
 :::
 
 ## トークンの状態を管理する \{#manage-token-status}
 
-Logto コンソールでは、ユーザーごとのトークン状態を確認できます：
+Logto Console では、各ユーザーのトークンの状態を確認できます：
 
-1. <CloudLink to="/users">コンソール > ユーザー管理</CloudLink> へ移動します。
+1. <CloudLink to="/users">コンソール > ユーザー管理</CloudLink> に移動します。
 2. ユーザーをクリックして詳細を表示します。
-3. **接続** セクションまでスクロールし、連携済みソーシャルアカウントを確認します。
-4. 各接続のトークン状態は以下の通りです：
-   - **アクティブ**：アクセス トークン (Access token) が有効で利用可能
-   - **期限切れ**：アクセス トークン (Access token) が期限切れ。リフレッシュ トークン (Refresh token) があれば次回自動更新
-   - **非アクティブ**：この接続に保存されたトークンなし
+3. **接続** セクションまでスクロールすると、リンク済みのソーシャルアカウントを確認できます。
+4. 各接続には、次のトークンの状態が表示されます：
+   - **有効**：アクセス トークンは有効で、使用できます。
+   - **期限切れ**：アクセス トークンの有効期限が切れています。リフレッシュ トークンがある場合、Logto は次回の取得時にアクセス トークンの更新を試みます。
+   - **未使用**：この接続にはトークンが保存されていません。
 
 ## セキュリティのベストプラクティス \{#security-best-practices}
 
-AI エージェントがサードパーティ API へアクセスする際は、以下のセキュリティ対策を心がけてください：
+サードパーティ API にアクセスする AI エージェントを構築する際は、次のセキュリティ対策を念頭に置いてください：
 
-- **最小限のスコープ (Scope) をリクエスト**：本当に必要な権限 (Permission) のみをリクエストしましょう。
-- **段階的な認可 (Authorization) を活用**：一度にすべての権限 (Permission) を求めず、必要なタイミングで追加リクエストしましょう。
-- **トークンの期限切れを適切に処理**：トークンが期限切れや無効化されるケースを常に考慮しましょう。
-- **ユーザーのアクセス トークン (Access token) を安全に管理**：Logto のユーザーアクセス トークン (Access token) はサードパーティトークン取得の鍵です。厳重に保護しましょう。
-- **API アクセスの監査**：AI エージェントがサードパーティ API へアクセスした際はログを残し、トラブルシューティングやコンプライアンスに備えましょう。
+- **必要最小限のスコープをリクエストする**：エージェントに本当に必要な権限だけをリクエストします。
+- **段階的な認可を利用する**：すべての権限を一度に求めず、必要な場面で追加の権限をリクエストします。
+- **トークンの有効期限切れに適切に対処する**：トークンの有効期限切れや取り消しに備えて、常に適切に処理します。
+- **ユーザーのアクセス トークンを保護する**：ユーザーの Logto アクセス トークンは、サードパーティトークンを取得するための鍵です。適切に保護してください。
+- **API アクセスを監査する**：トラブルシューティングやコンプライアンス対応のために、AI エージェントがサードパーティ API にアクセスしたときのログを記録します。
 
 ## 関連リソース \{#related-resources}
 
-<Url href="/secret-vault/federated-token-set">サードパーティトークン保存</Url>
+<Url href="/secret-vault/federated-token-set">サードパーティトークンの保存</Url>
 <Url href="/connectors/social-connectors">ソーシャルコネクター</Url>
 <Url href="/end-user-flows/sign-up-and-sign-in/social-sign-in">ソーシャルサインイン</Url>
 <Url href="/end-user-flows/account-settings/by-account-api">Account API</Url>

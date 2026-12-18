@@ -1,0 +1,230 @@
+---
+slug: /secret-vault/retrieve-provider-tokens-from-backend
+title: バックエンドからプロバイダートークンを取得する
+description: Logto Management API を使用して、バックグラウンドワーカーが Secret Vault に保存されたユーザーのソーシャルプロバイダーのアクセス トークン (Access token) を取得できるようにします。
+---
+
+import Availability from '@components/Availability';
+
+<Availability cloud="comingSoon" oss="comingSoon" />
+
+ユーザーが Logto からサインアウトした後でも、アプリケーションがユーザーに代わってサードパーティの API を呼び出す必要がある場合があります。たとえば、開発者向けダッシュボードが毎晩 GitHub リポジトリを同期したり、ユーザーが離れた数時間後に AI エージェントがタスクを完了したりするケースです。
+
+Logto の Secret Vault を使用すると、バックエンドは独自のマシン間通信 (M2M) 認証情報を使用して、Management API 経由でユーザーの保存済みプロバイダーのアクセス トークン (Access token) を取得できます。可能な場合、Logto はトークンを自動的に更新します。
+
+バックエンドからの取得は、トークン保存に対応したソーシャルコネクター (Connector) をサポートします。サインイン済みユーザーの場合、[Account API はソーシャル接続とエンタープライズ SSO 接続の両方をサポートします](/secret-vault/federated-token-set#token-retrieval)。
+
+## プロバイダーのトークンアクセスを設定する \{#set-up-provider-token-access}
+
+### ソーシャルコネクター (Connector) を設定する \{#configure-a-social-connector}
+
+1. <CloudLink to="/connectors/social">Console > Connectors > Social connectors</CloudLink> で、[トークン保存に対応したソーシャルコネクター
+   (Connector)](/secret-vault/federated-token-set#social-connectors) を選択します。
+2. コネクター (Connector) の設定ガイドに従って、バックエンドがプロバイダーの API を呼び出すために必要なスコープまたは権限をリクエストします。プロバイダーがリフレッシュ トークン (Refresh token) に対応している場合は、ユーザーのサインアウト後も Logto がアクセスを更新できるよう、リフレッシュ トークン (Refresh token) を発行するように設定します。
+3. **Store tokens for persistent API access** を有効にして、変更を保存します。
+
+ユーザーにコネクター (Connector) 経由でサインインしてもらうか、[アカウントをリンク](/end-user-flows/account-settings/by-account-api#link-a-new-social-connection)してもらいます。トークン保存を有効にする前にアカウントをリンクしていた場合は、[再度認証](/secret-vault/federated-token-set#reauthentication-and-token-renewal)するよう依頼します。Console で[保存されたトークンの状態を確認](/secret-vault/federated-token-set#checking-token-storage-status)できます。
+
+### Logto でバックエンドを認可する \{#authorize-your-backend-in-logto}
+
+1. <CloudLink to="/applications">Console > Applications</CloudLink> で、ワーカー用の[マシン間通信アプリを作成](/integrate-logto/interact-with-management-api/#create-an-m2m-app)するか、このテナントで所有している既存の
+   M2M アプリを開きます。
+2. **Roles** で、Logto Management API に対する `all` 権限を持つロールを割り当てます。ワーカーは Logto への認証時にこのスコープをリクエストします。
+3. **Provider token access** で、設定したソーシャルコネクター (Connector) のアクセスを有効にして、確認します。その名前の下に表示される **connector ID** をコピーします。ワーカーはこの ID を使って、その特定のコネクター (Connector) 経由で保存されたトークンをリクエストします。
+
+:::caution
+`all` 権限を持つ M2M アプリは、任意のコネクター (Connector) へのアクセスを自身に付与することもできます。信頼できるバックエンドにのみ割り当ててください。
+
+現在、プロバイダーのトークン取得とコネクター (Connector) アクセスの管理を分離する、きめ細かな権限に取り組んでいます。
+:::
+
+### ユーザーとリンク済みアカウントを識別する \{#identify-the-user-and-linked-account}
+
+コネクター (Connector) の許可は、そのコネクター (Connector) 経由でリンクされ、トークンが保存されている **すべてのユーザー** を対象とします。ジョブをキューに追加する前に、サインイン済みユーザーがリクエストされた操作を実行できることを確認してください。信頼できるサーバー側のデータを使用して、これらの ID をジョブと一緒に保存します。
+
+| 値                  | 取得元                                                                                                                                                                                                                                           |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Logto user ID       | Logto におけるサインイン済みユーザーの ID。                                                                                                                                                                                                      |
+| Connector ID        | M2M アプリの **Provider token access** の下に表示される ID。                                                                                                                                                                                     |
+| Provider account ID | `target` がコネクター (Connector) の[アイデンティティプロバイダー (IdP) 名](/connectors/connector-data-structure#target-identity-provider-name)である場合に、`GET /api/users/{userId}/identities/{target}` が返す `identity.userId` フィールド。 |
+
+ワーカーは Logto user ID と connector ID を使ってトークンを取得します。プロバイダーの API を呼び出す前に、返された `identity_id` と保存済みの provider account ID を比較します。一致しない場合、ユーザーが別のアカウントをリンクした可能性があります。誤ったアカウントで操作しないよう、ジョブを停止してください。
+
+## 例：トークンを取得して GitHub を呼び出す \{#retrieve-the-token-and-call-github}
+
+開発者向けダッシュボードのリポジトリを毎晩同期するため、ワーカーは 2 つのトークンを使用します。**Management API トークン**によって Logto にユーザーの保存済みトークンをリクエストできます。**GitHub アクセス トークン (Access token)** によって、ユーザーに代わってリポジトリを一覧表示できます。
+
+```mermaid
+sequenceDiagram
+    participant Worker as バックエンド
+    participant Logto
+    participant GitHub
+    Worker->>Logto: M2M 認証情報で認証
+    Logto-->>Worker: Management API トークン
+    Worker->>Logto: ユーザーとコネクターのトークンをリクエスト
+    opt 保存済みトークンの期限が切れており、リフレッシュ トークンが利用可能
+        Logto->>GitHub: ユーザーのアクセス トークンを更新
+        GitHub-->>Logto: 新しいトークンセット
+    end
+    Logto-->>Worker: GitHub アクセス トークンとアカウント ID
+    Worker->>GitHub: GitHub トークンを使ってリポジトリを一覧表示
+    GitHub-->>Worker: アクセス可能なリポジトリ
+```
+
+### GitHub App を設定する \{#configure-your-github-app}
+
+[GitHub App の設定ガイド](/integrations/github-app#get-started)に従って、GitHub App を Logto に接続します。リポジトリを一覧表示するには、次の設定を使用します。
+
+| 場所                                   | 設定                                       | 設定内容                                                                                                                                                        |
+| -------------------------------------- | ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| GitHub App                             | Repository permissions                     | リポジトリの一覧表示には、**Metadata** の **Read-only** アクセスで十分です。                                                                                    |
+| GitHub App                             | Installation                               | リポジトリを所有するアカウントまたは組織にアプリをインストールし、対象に含めるリポジトリを選択します。                                                          |
+| GitHub App                             | **Expire user authorization tokens**       | 有効のままにします。GitHub がリフレッシュ トークン (Refresh token) を発行するため、アクセス トークン (Access token) の期限が切れたときに Logto が使用できます。 |
+| Logto ソーシャルコネクター (Connector) | **Scope**                                  | 空のままにします。GitHub App の設定でリポジトリの権限を設定してください。                                                                                       |
+| Logto ソーシャルコネクター (Connector) | **Store tokens for persistent API access** | Logto がユーザーのトークンを Secret Vault に保存できるよう、このオプションを有効にします。                                                                      |
+
+ユーザーに GitHub でサインインしてもらうか、[GitHub アカウントをリンク](/integrations/github-app#link-or-unlink-a-github-account)してもらいます。[M2M アプリがこのコネクター (Connector) にアクセスできる](#authorize-your-backend-in-logto)ことを確認してください。
+
+[リンク済みアカウントを検索する](#identify-the-user-and-linked-account)際は、コネクター (Connector) の `target` に `github` を指定します。返された `identity.userId` をジョブと一緒に保存します。
+
+次の 3 つの JavaScript スニペットを、1 つの Node.js モジュール (`.mjs`) 内で順番に実行します。スニペットは、環境変数からワーカーの設定と保存済みジョブの値を読み込みます。
+
+### ステップ 1：Management API トークンを取得する \{#get-a-management-api-token}
+
+Logto M2M アプリの ID とシークレットを `APP_ID` と `APP_SECRET` として使用します。[クライアント認証情報グラント](/quick-starts/m2m#request-an-access-token)で `all` スコープをリクエストします。
+
+Logto Cloud の場合、`LOGTO_ENDPOINT` を `https://<tenant-id>.logto.app` に、`MANAGEMENT_API_RESOURCE` を `https://<tenant-id>.logto.app/api` に設定します。セルフホストの Logto の場合は、デプロイ先のエンドポイントと [Management API 識別子](/integrate-logto/interact-with-management-api/#what-is-logto-management-api)を使用します。
+
+```js
+const { LOGTO_ENDPOINT, MANAGEMENT_API_RESOURCE, APP_ID, APP_SECRET } = process.env;
+const credentials = Buffer.from(`${APP_ID}:${APP_SECRET}`).toString('base64');
+
+const response = await fetch(`${LOGTO_ENDPOINT}/oidc/token`, {
+  method: 'POST',
+  headers: { Authorization: `Basic ${credentials}` },
+  body: new URLSearchParams({
+    grant_type: 'client_credentials',
+    resource: MANAGEMENT_API_RESOURCE,
+    scope: 'all',
+  }),
+});
+
+if (!response.ok) {
+  throw new Error(`ワーカーの認証に失敗しました (HTTP ${response.status})`);
+}
+const { access_token: managementToken } = await response.json();
+```
+
+### ステップ 2：ユーザーの GitHub アクセス トークン (Access token) を取得する \{#retrieve-the-users-github-access-token}
+
+ジョブと一緒に保存した Logto user ID と connector ID を `LOGTO_USER_ID` と `CONNECTOR_ID` に設定します。保存済みの GitHub account ID を `EXPECTED_GITHUB_USER_ID` に設定します。
+
+Management API トークンを `GET /api/users/{userId}/social-connectors/{connectorId}/access-token` に送信します。Logto は、このコネクター (Connector) に対する許可を確認します。保存済みのアクセス トークン (Access token) の期限が切れていて、リフレッシュ トークン (Refresh token) が利用可能な場合、Logto は更新を試みます。リフレッシュ トークン (Refresh token) は Secret Vault に保管されます。
+
+```js
+const { LOGTO_USER_ID, CONNECTOR_ID, EXPECTED_GITHUB_USER_ID } = process.env;
+const tokenResponse = await fetch(
+  `${LOGTO_ENDPOINT}/api/users/${LOGTO_USER_ID}/social-connectors/${CONNECTOR_ID}/access-token`,
+  { headers: { Authorization: `Bearer ${managementToken}` } }
+);
+
+if (!tokenResponse.ok) {
+  const { code } = await tokenResponse.json();
+  const retryAfter = tokenResponse.headers.get('Retry-After');
+  const hint = retryAfter ? ` ${retryAfter} 秒後に再試行してください。` : '';
+  throw new Error(`トークンの取得に失敗しました (HTTP ${tokenResponse.status}, ${code})。${hint}`);
+}
+const { access_token: githubToken, identity_id: githubUserId } = await tokenResponse.json();
+```
+
+成功したレスポンスには、GitHub アクセス トークン (Access token) と、そのトークンに紐づく GitHub アカウントの ID が含まれます。
+
+```json
+{
+  "access_token": "<github-access-token>",
+  "identity_id": "12345678"
+}
+```
+
+### ステップ 3：ユーザーの GitHub リポジトリを一覧表示する \{#list-the-users-github-repositories}
+
+トークンが想定した GitHub アカウントのものか確認してから、GitHub の `GET /user/repos` エンドポイントを呼び出します。
+
+```js
+if (!githubUserId || githubUserId !== EXPECTED_GITHUB_USER_ID) {
+  throw new Error(
+    'リンク済みの GitHub アカウントが変更されています。このジョブを停止してください。'
+  );
+}
+
+const reposResponse = await fetch('https://api.github.com/user/repos', {
+  headers: { Authorization: `Bearer ${githubToken}` },
+});
+if (!reposResponse.ok) {
+  throw new Error(`GitHub リクエストに失敗しました (HTTP ${reposResponse.status})`);
+}
+const repositories = await reposResponse.json();
+console.log(repositories.map((repo) => repo.full_name));
+```
+
+このコードは、ユーザーと GitHub App の両方がアクセスできるリポジトリの最初のページを出力します。
+
+<details>
+<summary>Bash で完全な例を実行する</summary>
+
+JavaScript の例と同じ環境変数を使用し、`curl` 7.84 以降と `jq` を用意します。
+
+```bash
+set -euo pipefail
+
+# ワーカーを Logto に認証します。
+basic_auth=$(printf '%s' "${APP_ID}:${APP_SECRET}" | base64 | tr -d '\n')
+management_token=$(
+  curl --fail --silent --show-error "${LOGTO_ENDPOINT}/oidc/token" \
+    --header @- \
+    --data-urlencode 'grant_type=client_credentials' \
+    --data-urlencode "resource=${MANAGEMENT_API_RESOURCE}" \
+    --data-urlencode 'scope=all' <<< "Authorization: Basic ${basic_auth}" | jq -er '.access_token'
+)
+
+# Secret Vault からユーザーのプロバイダートークンを取得します。
+if ! provider_response=$(
+  curl --fail-with-body --silent --show-error \
+    "${LOGTO_ENDPOINT}/api/users/${LOGTO_USER_ID}/social-connectors/${CONNECTOR_ID}/access-token" \
+    --write-out '%{onerror}%{stderr}HTTP %{response_code} (Retry-After: %header{retry-after})\n' \
+    --header @- <<< "Authorization: Bearer ${management_token}"
+); then
+  jq -r '.code // empty' <<< "${provider_response}" >&2
+  exit 1
+fi
+
+# ジョブをキューに追加した後、ユーザーが別の GitHub アカウントをリンクした可能性があります。
+provider_user_id=$(jq -er '.identity_id' <<< "${provider_response}")
+if [[ "${provider_user_id}" != "${EXPECTED_GITHUB_USER_ID}" ]]; then
+  echo 'リンク済みの GitHub アカウントが変更されています。このジョブを停止してください。' >&2
+  exit 1
+fi
+
+github_token=$(jq -er '.access_token' <<< "${provider_response}")
+curl --fail --silent --show-error 'https://api.github.com/user/repos' \
+  --header @- <<< "Authorization: Bearer ${github_token}" | jq -r '.[].full_name'
+```
+
+</details>
+
+## トークン取得エラーに対処する \{#handle-token-retrieval-errors}
+
+取得に失敗した場合は、HTTP ステータスと Logto のエラーコードを使って、ワーカーの処理を判断します。
+
+| HTTP ステータス | 対応                                                                                                                                                                                                                                                                                                                     |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `401`           | `secrets.third_party_token_set.access_token_expired` の場合は、ジョブを一時停止し、ユーザーがアプリで[プロバイダーの認証を更新](/secret-vault/federated-token-set#reauthentication-and-token-renewal)した後に再取得します。Management API トークンが無効な場合は、ワーカーの認証情報を使って新しいトークンを取得します。 |
+| `403`           | ジョブを停止します。アプリのスコープ、コネクター (Connector) の許可、ユーザーが停止されていないかを確認します。                                                                                                                                                                                                          |
+| `404`           | ジョブを停止します。ユーザー、リンク済みアイデンティティ、保存済みトークンがまだ存在するか確認します。                                                                                                                                                                                                                   |
+| `429`           | 再試行する前に、`Retry-After` ヘッダーに記載された秒数以上待機します。                                                                                                                                                                                                                                                   |
+
+## アクセスを取り消す \{#revoke-access}
+
+**Applications > M2M アプリ > Provider token access** でコネクター (Connector) をオフにして、確認します。Logto は取得のたびに許可を確認します。許可がオフの間は、既存の Management API トークンがあっても取得に失敗します。ワーカーがすでに取得したアクセス トークン (Access token) は、期限切れになるかプロバイダーによって取り消されるまで有効な場合があります。
+
+ワーカーのシークレットが漏えいした場合は、ローテーションして、漏えいしたシークレットを削除します。`all` 権限を持つ発行済みの Management API トークンは、期限切れになるまで許可を管理できます。トークンの期限切れ後も変更が残る可能性があるため、漏えい期間中に行われたアプリの認証情報、M2M ロールの割り当て、プロバイダーのトークン許可に関する変更を確認してください。
