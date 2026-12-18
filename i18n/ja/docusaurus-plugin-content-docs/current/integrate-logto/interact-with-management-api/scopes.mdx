@@ -1,0 +1,160 @@
+---
+description: マシン間通信アプリに Management API スコープ (Scopes) を選択し、トークンをリクエストして、マスクされた認証情報や権限エラーに対処します。
+sidebar_position: 1
+---
+
+# Management API スコープ (Scopes)
+
+各マシン間通信 (M2M) アプリには、必要な権限のみを付与してください。たとえば、アプリケーション一覧を取得するサービスには `read:applications` が必要です。ユーザー一覧も取得するサービスには、`read:applications` と `read:users` の両方が必要です。
+
+## アプリにスコープ (Scopes) を付与する \{#grant-scopes-to-an-app}
+
+1. <CloudLink to="/roles">Console → Roles</CloudLink> で、**マシン間通信 (Machine-to-machine)**
+   ロールを作成するか、既存のロールを開きます。
+2. **権限 (Permissions)** で **権限を割り当てる** を選択し、**Logto Management API** を選択します。
+3. 個別の [スコープ (Scopes)](#scope-catalog) を選択するか、**読み取り専用スコープをすべて選択** を使用して、現在の 14 個の読み取りスコープをすべて選択します。選択内容を確認し、**権限を割り当てる** をクリックします。
+4. **マシン間通信アプリ** タブで、ロールをアプリに割り当てます。
+
+Management API スコープ (Scopes) はテナント全体に適用されます。これらを付与できるのは、グローバルな M2M ロールのみです。たとえば、`update:organizations` によって、アプリはテナント内の **すべての** 組織のメンバーシップを管理できます。ユーザーに代わって API を呼び出す場合は、まずバックエンドで [対象の組織へのユーザーのアクセス権を確認してください](/end-user-flows/organization-experience/setup-app-service-with-management-api)。
+
+アプリは、割り当てられたすべてのロールから付与された権限を組み合わせてリクエストできます。読み取り専用ロールを追加しても、他のロールから付与された書き込み権限や `all` はそのまま残ります。アプリを読み取り専用にするには、割り当てられているすべてのロールを確認してください。
+
+## トークンをリクエストする \{#request-a-token}
+
+[クライアントクレデンシャルの例](/integrate-logto/interact-with-management-api#fetch-an-access-token)に従ってください。`scope` には、`read:applications read:users` のように、スペース区切りのリストを設定します。返された `scope` を確認して、Logto がどの権限を付与したかを確認してください。
+
+Logto が発行するのは、アプリがリクエストし、かつロールを通じて付与されているスコープ (Scopes) のみです。トークンエンドポイントは `all` を個別のスコープとして扱います。ロールが `all` のみを付与している場合、`read:users` だけをリクエストしても `all` は付与されません。フルアクセスから移行するには、個別のスコープを付与し、クライアントがそれらをリクエストするように更新してから、アプリのロールから `all` を削除してください。
+
+ロールの変更が適用されるのは、新しく発行されるトークンです。既存の JWT は、ロールを削除した後も、有効期限が切れるまで権限を保持します。変更をテストする際は新しいトークンをリクエストし、クライアントがキャッシュしているトークンも考慮してください。
+
+### SDK でスコープ (Scopes) をリクエストする \{#request-scopes-with-the-sdk}
+
+`createManagementApi` に `scopes` 配列を渡します。テナント全体の読み取りアクセスが必要なサービスでは、Console で割り当てた読み取り専用の権限とともに、`readonlyManagementApiScopes` プリセットを使用します。
+
+```ts
+import { createManagementApi, readonlyManagementApiScopes } from '@logto/api/management';
+
+const { apiClient } = createManagementApi({
+  tenantId: 'your-tenant-id',
+  clientId: 'your-client-id',
+  clientSecret: 'your-client-secret',
+  scopes: readonlyManagementApiScopes,
+});
+
+const { data, error } = await apiClient.GET('/api/applications');
+```
+
+より少ないスコープを指定するには、`scopes: ['read:applications', 'read:users']` を使用します。明示的なリストを指定すると、SDK は重複を削除し、空のリストを拒否し、`all` にフォールバックすることはありません。
+
+`scopes` が指定されている場合、SDK はトークンをキャッシュする前に、返されたスコープを確認します。Logto がリクエストしたスコープの一部のみを付与した場合、SDK はそのトークンを使用し、不足しているスコープのセットごとに 1 回警告します。不足しているスコープを必要とする呼び出しは `403` を返すことがあります。Logto がスコープをまったく付与しない場合、またはリクエストしていないスコープを含めた場合、SDK は `ClientCredentialsError` をスローし、トークンをキャッシュしません。
+
+`scopes` を省略すると、事前のスコープ検証なしで `all` をリクエストします。アプリに `all` の付与がない場合でも、SDK は返されたトークンをキャッシュし、`ClientCredentialsError` をスローする代わりに、API 呼び出し時に警告します。
+
+## スコープ (Scopes) カタログ \{#scope-catalog}
+
+Logto は 30 個の細分化されたスコープを提供します。個別の操作については [Management API リファレンス](https://openapi.logto.io/) を確認してください。`all` を含むトークンは、すべての Management API スコープチェックを満たします。ロールの割り当て、コネクターの認証情報の変更、MFA 要素の登録や削除など、細分化された代替スコープがない操作には `all` が必要です。
+
+スコープは HTTP メソッドだけでは決まりません。たとえば、プロバイダートークンの取得が利用可能な場合、`GET /api/users/{userId}/social-connectors/{connectorId}/access-token` には `all` と、そのコネクターへの許可が必要です。また、コネクターでトークンストレージが有効になっている必要があります。
+
+### 読み取りスコープ \{#read-scopes}
+
+| スコープ                   | アプリが読み取れる内容                                                                                                                                                                                |
+| -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `read:users`               | ユーザー、プロフィール、カスタムデータ、アイデンティティ、ロール (Roles)、組織 (Organizations)、セッション、許可、信頼済みデバイス、MFA、個人アクセストークンのメタデータ                             |
+| `read:organizations`       | 組織 (Organizations)、メンバーとそのプロフィール、アプリケーション、ロールの割り当て、メンバーの権限 (Permissions)、ジャストインタイム (JIT) 設定、招待                                               |
+| `read:organization_roles`  | 組織のロールと、それらに関連する組織および API リソースの権限 (Permissions)                                                                                                                           |
+| `read:organization_scopes` | 組織の権限 (Permissions)                                                                                                                                                                              |
+| `read:sign_in_experience`  | デフォルトのサインイン体験、Account Center、カスタムフレーズとプロフィールフィールド、ユーザー名の競合、パスワードポリシーチェック                                                                    |
+| `read:hooks`               | Webhook と最近の配信ログ                                                                                                                                                                              |
+| `read:one_time_tokens`     | ワンタイムトークンのメタデータ                                                                                                                                                                        |
+| `read:applications`        | アプリケーション、SAML アプリ、シークレットのメタデータ、ロール (Roles)、組織 (Organizations)、アクセス制御、プロバイダートークンの許可、アプリのサインイン体験、保護されたアプリのドメイン、同意設定 |
+| `read:roles`               | グローバルロール、割り当てられたユーザーとアプリケーション、権限 (Permissions)                                                                                                                        |
+| `read:api_resources`       | API リソースとその権限 (Permissions)                                                                                                                                                                  |
+| `read:connectors`          | コネクター、ファクトリー、SSO プロバイダー、IdP 起点のサインイン設定、公開署名証明書                                                                                                                  |
+| `read:tenant_settings`     | ドメイン、メールテンプレート、CAPTCHA、OIDC とセッションの設定、Actions とカスタム JWT スクリプト、システムとライセンスの情報、ユーザーアセットサービスのステータス                                   |
+| `read:logs`                | 個別の Webhook 配信を ID で確認できる監査ログ                                                                                                                                                         |
+| `read:dashboard`           | ユーザーの合計数、新規数、アクティブ数                                                                                                                                                                |
+
+### 書き込みスコープ \{#write-scopes}
+
+書き込みスコープは、対応する読み取りスコープを付与しません。操作の影響に応じてスコープを選択してください。たとえば、ユーザーのセッションを削除するには `update:users` が必要ですが、ユーザーを削除するには `delete:users` が必要です。
+
+| スコープ                    | アプリが実行できること                                                                                                                                 |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `create:users`              | デフォルトロールと、任意のパスワードまたはパスワードハッシュを指定してユーザーを作成する                                                               |
+| `update:users`              | 識別子、プロフィール、カスタムデータ、停止状態、パスワードとその有効期限を変更する、パスワードを検証する、セッション、許可、信頼済みデバイスを取り消す |
+| `delete:users`              | ユーザーを削除する                                                                                                                                     |
+| `create:organizations`      | 組織 (Organizations) を作成する                                                                                                                        |
+| `update:organizations`      | 組織の設定を変更し、メンバーを追加、置換、削除する                                                                                                     |
+| `delete:organizations`      | 組織 (Organizations) を削除する                                                                                                                        |
+| `update:sign_in_experience` | デフォルトのサインインと Account Center の設定を変更し、カスタムフレーズやプロフィールフィールドを管理し、フィールドの順序を変更する                   |
+| `create:hooks`              | Webhook を作成する                                                                                                                                     |
+| `update:hooks`              | Webhook を更新してテストし、署名キーをローテーションし、失敗したイベントを再配信する                                                                   |
+| `delete:hooks`              | Webhook を削除する                                                                                                                                     |
+| `create:one_time_tokens`    | マジックリンクまたは検証用のワンタイムトークンを発行する                                                                                               |
+| `update:one_time_tokens`    | ワンタイムトークンを検証して使用するか、ステータスを変更する                                                                                           |
+| `delete:one_time_tokens`    | ワンタイムトークンを削除する                                                                                                                           |
+| `create:verification_codes` | 検証コードをリクエストして送信する                                                                                                                     |
+| `update:verification_codes` | 検証コードを検証して使用する                                                                                                                           |
+| `create:subject_tokens`     | [ユーザーなりすまし](/developers/user-impersonation)用のサブジェクトトークンを発行する                                                                 |
+
+## 制限されたフィールドに対処する \{#handle-restricted-fields}
+
+`all` を含まないトークンでは、Logto はレスポンス内の認証情報をマスクし、一部のリクエストフィールドを制限します。リソースを更新する際は、変更したいフィールドからリクエストを作成してください。レスポンス全体をコピーして書き込みリクエストに使用すると、次のエラーが発生することがあります。
+
+### マスクされた認証情報と 400 エラー \{#masked-credentials}
+
+Logto は、空ではない認証情報文字列を `******` に置き換え、認証情報オブジェクトを `{}` に置き換えます。たとえば、SSO コネクターの `config` と `providerConfig` は空のオブジェクトを返します。ユーザーの読み取りでは、要求した場合でもパスワードハッシュと WebAuthn 認証情報は省略されます。
+
+**`config.headers` 内のすべての Webhook ヘッダー値** は、シークレットではないヘッダーも含めて `******` にマスクされます。認証情報フィールドに `******` を送り返すと、`400 guard.invalid_input` が返されます。Webhook の名前を変更するには、名前だけを送り、`config` は省略してください。`config` を置き換える場合は、保持したいすべてのヘッダーについて実際の値を指定してください。
+
+新たに発行された認証情報は、受け取った時点で安全に保存してください。Webhook の作成またはキーのローテーションでは、新しい `signingKey` が返されます。ワンタイムトークンの作成では、未加工の `token` が返されます。その後、スコープを指定して読み取ると、これらの値はマスクされます。
+
+### 追加の権限が必要なフィールド \{#additional-permissions}
+
+リクエストが `403 auth.forbidden` を返した場合は、トークンのスコープとエラーレスポンス内の `data.requiredScopes` を比較してください。操作に必要なスコープをトークンが持っている場合でも、次のフィールドを確認してください。
+
+- **カスタム UI とコード。** スコープを指定した `PATCH /api/sign-in-exp` リクエストでは `customContent`、`customUiAssets`、`customUiCsp`、`customCss` を省略してください。また、スコープを指定した `POST /api/organizations`、`PATCH /api/organizations/{id}`、`PATCH /api/account-center` リクエストでは `customCss` を省略してください。これらのフィールドの書き込みには `all` が必要です。`null`、`{}`、`''` など、他の点では有効な空の値を指定しても `403` が返されます。
+- **デモ用コネクター。** `PATCH /api/sign-in-exp` では、文字列 `false` を含む、空ではない `removeUnusedDemoSocialConnector` クエリ値には `all` が必要です。コネクターを変更しない場合は、このパラメーターを省略してください。
+- **パスワードポリシー。** `POST /api/sign-in-exp/default/check-password` には `read:sign_in_experience` が必要です。リクエスト本文に空ではない `userId` を含める場合は、`read:users` も必要です。
+- **JIT プロビジョニング。** `POST /api/one-time-tokens` で、空ではない `context.jitOrganizationIds` または `context.jitOrganizationRoles` 配列を指定するには `all` が必要です。
+
+## 機密性の高い権限を確認する \{#review-sensitive-permissions}
+
+### ユーザーアカウントへのアクセス \{#access-to-user-accounts}
+
+次の各スコープは、ユーザーなりすましを可能にするものとして扱ってください。信頼できるサービスにのみ付与し、バックエンドでリクエストごとに認可してください。
+
+- `create:users` は、呼び出し元が選んだパスワードと、検証済みのメールアドレスを使ってアカウントを作成できます。
+- `update:users` は、既存ユーザーのサインイン識別子またはパスワードを変更できます。また、JWT スクリプトがクレームで使用する可能性のあるカスタムデータも変更できます。
+- `create:one_time_tokens` は、任意のメールアドレス宛てのマジックリンクを発行できます。このリンクを使うと、既存ユーザーとしてサインインしたり、サインアップが無効でも新しいアカウントを登録したりできます。メールドメインによる JIT プロビジョニングによって、組織のメンバーシップが付与される場合があります。
+- `create:subject_tokens` だけで、なりすまし用のサブジェクトトークンを発行できます。カスタム JWT スクリプトは、呼び出し元が指定した任意の `context` を `subjectTokenContext` として受け取ります。これをクレームの設定に使う前に検証してください。
+
+:::warning
+`update:users` には `POST /api/users/{userId}/password/verify` の実行も許可されます。Management API は、この操作にパスワード試行回数の制限や Sentinel によるロックアウトを適用しません。この操作を呼び出す前に、ユーザーごとの試行回数制限を独自に適用してください。
+:::
+
+### 認証 (Authentication) ポリシーの変更 \{#changes-to-authentication-policies}
+
+| スコープと操作                                                                        | セキュリティへの影響                                                                                                                                                                                                         |
+| ------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `PATCH /api/sign-in-exp` での `update:sign_in_experience`                             | MFA、Sentinel ロックアウト (`sentinelPolicy`)、CAPTCHA、パスワードポリシーを弱めたり、`socialSignIn.automaticAccountLinking` を有効にしたりできます。                                                                        |
+| `PATCH /api/account-center` での `update:sign_in_experience`                          | `fields.personalAccessToken` を `'Edit'` に設定してユーザーが個人アクセストークンを作成できるようにしたり、`maximumAuthenticationAgeInSeconds` を増やして再認証を緩和したり、`webauthnRelatedOrigins` を変更したりできます。 |
+| `PATCH /api/organizations/{id}` とメンバー用エンドポイントでの `update:organizations` | `isMfaRequired` を無効にしたり、`isTrustedDeviceAllowed` を有効にしたりできます。メンバーシップの変更は、MFA 要件や組織によって制限されたアプリへのアクセスにも影響する場合があります。                                      |
+
+スコープを指定した `PATCH /api/sign-in-exp` リクエストでは、利用規約、プライバシーポリシー、サポートサイト、不明なセッションリダイレクト、ブランディングロゴ、ファビコンに空ではない URL を指定する場合、`http:` または `https:` を使用する必要があります。他のスキームを使用すると `400 guard.invalid_input` が返されます。
+
+### 読み取り専用アプリから見えるデータ \{#data-visible-to-read-only-apps}
+
+- `read:logs` がある場合、`GET /api/logs` は `TriggerHook.*` イベントを除外しますが、`GET /api/logs/{id}` では Webhook の `deliveryId` を指定できます。このスコープと ID を持つ人は誰でも、配信されたイベントのペイロードと受信側のレスポンス本文を読み取れます。Logto は `config.headers` と `signingKey` を除外します。
+- `read:tenant_settings` がある場合、アプリは Actions とカスタム JWT 設定の `script` フィールドを読み取れます。シークレットは環境変数に保存してください。環境変数の値は Logto によってマスクされます。スクリプトにシークレットをハードコードしないでください。
+
+### 外部へのリクエスト \{#outbound-requests}
+
+`update:hooks` がある場合、呼び出し元は `POST /api/hooks/{id}/test` を使って、`config.url` に指定された URL に HTTP POST を送信できます。2xx 以外のレスポンスでは、エラーの `data.responseBody` に受信側のレスポンス本文がそのまま含まれます。Logto Cloud は、プライベートな宛先をブロックするサーバーサイドリクエストフォージェリ (SSRF) 保護を使用します。セルフホスト環境では、`SSRF_PROTECTION_DISABLED=true` または `SSRF_ALLOWED_ADDRESSES` の例外設定により、内部レスポンスが呼び出し元に公開される可能性があります。
+
+これらのエンドポイントを頻繁にポーリングしないでください。読み取りによって、ドメインステータスのライブチェックやアイデンティティプロバイダーのメタデータリクエストが発生する場合があります。
+
+- `GET /api/domains` と `GET /api/domains/{id}`
+- `GET /api/applications/{id}/protected-app-metadata/custom-domains`
+- `GET /api/sso-connectors` と `GET /api/sso-connectors/{id}`

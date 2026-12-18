@@ -1,0 +1,159 @@
+---
+description: Elige alcances (Scopes) de Management API para una aplicación máquina a máquina (M2M), solicita un token y gestiona las credenciales ocultas y los errores de permisos.
+sidebar_position: 1
+---
+
+# Alcances (Scopes) de Management API
+
+Concede a cada aplicación máquina a máquina (M2M) solo los permisos que necesita. Por ejemplo, un servicio que enumera aplicaciones necesita `read:applications`. Un servicio que también enumera usuarios necesita `read:applications` y `read:users`.
+
+## Conceder alcances (Scopes) a una aplicación \{#grant-scopes-to-an-app}
+
+1. En <CloudLink to="/roles">Consola → Roles</CloudLink>, crea o abre un rol Máquina a máquina (Machine-to-machine).
+2. En **Permisos (Permissions)**, selecciona **Asignar permisos** y elige **Logto Management API**.
+3. Elige [alcances (Scopes)](#scope-catalog) individuales o usa **Seleccionar todos los alcances de solo lectura** para seleccionar los 14 alcances de lectura actuales. Revisa la selección y haz clic en **Asignar permisos**.
+4. En la pestaña **Aplicaciones máquina a máquina**, asigna el rol a tu aplicación.
+
+Los alcances (Scopes) de Management API se aplican a todo el tenant. Solo los roles M2M globales pueden concederlos. Por ejemplo, `update:organizations` permite que la aplicación gestione la pertenencia a **cualquier** organización del tenant. Si llamas a la API en nombre de un usuario, primero [comprueba su acceso a la organización de destino](/end-user-flows/organization-experience/setup-app-service-with-management-api) en tu backend.
+
+Una aplicación puede solicitar los permisos combinados de todos sus roles. Añadir un rol de solo lectura no elimina ningún permiso de escritura ni `all` concedido por otros roles. Para que una aplicación sea de solo lectura, comprueba todos los roles que tiene asignados.
+
+## Solicitar un token \{#request-a-token}
+
+Sigue el [ejemplo de credenciales del cliente](/integrate-logto/interact-with-management-api#fetch-an-access-token). Establece `scope` como una lista separada por espacios, por ejemplo, `read:applications read:users`. Comprueba el `scope` devuelto para ver qué permisos concedió Logto.
+
+Logto solo emite los alcances (Scopes) que la aplicación solicita y que tiene a través de sus roles. El endpoint del token trata `all` como un alcance separado. Si un rol solo concede `all`, solicitar únicamente `read:users` no lo concederá. Para migrar desde el acceso completo, concede los alcances individuales, actualiza tu cliente para solicitarlos y, después, elimina `all` de los roles de la aplicación.
+
+Los cambios en los roles afectan a los tokens emitidos posteriormente. Un JWT existente conserva sus permisos hasta que caduca, incluso después de que elimines un rol. Solicita un token nuevo al probar un cambio y ten en cuenta los tokens que pueda tener almacenados en caché tu cliente.
+
+### Solicitar alcances (Scopes) con el SDK \{#request-scopes-with-the-sdk}
+
+Pasa una matriz `scopes` a `createManagementApi`. Para un servicio que necesita acceso de lectura a todo el tenant, usa el preajuste `readonlyManagementApiScopes` con los permisos de solo lectura que asignaste en la Consola.
+
+```ts
+import { createManagementApi, readonlyManagementApiScopes } from '@logto/api/management';
+
+const { apiClient } = createManagementApi({
+  tenantId: 'your-tenant-id',
+  clientId: 'your-client-id',
+  clientSecret: 'your-client-secret',
+  scopes: readonlyManagementApiScopes,
+});
+
+const { data, error } = await apiClient.GET('/api/applications');
+```
+
+Para un conjunto más reducido, usa `scopes: ['read:applications', 'read:users']`. Con una lista explícita, el SDK elimina los duplicados, rechaza una lista vacía y nunca recurre a `all`.
+
+Cuando se proporciona `scopes`, el SDK comprueba los alcances devueltos antes de almacenar el token en caché. Si Logto concede solo algunos de los alcances solicitados, el SDK usa el token y emite una advertencia una vez por cada conjunto distinto de alcances que falten. Las llamadas que necesiten un alcance faltante pueden devolver `403`. Si Logto no concede ningún alcance o incluye uno que no se solicitó, el SDK lanza `ClientCredentialsError` y no almacena el token en caché.
+
+Si omites `scopes`, se solicita `all` sin validar los alcances antes de almacenarlo en caché. Si la aplicación no tiene la concesión `all`, el SDK sigue almacenando en caché el token devuelto y emite una advertencia al realizar una llamada a la API, en lugar de lanzar `ClientCredentialsError`.
+
+## Catálogo de alcances (Scopes) \{#scope-catalog}
+
+Logto proporciona 30 alcances detallados. Consulta la [referencia de Management API](https://openapi.logto.io/) para ver las operaciones individuales. Un token con `all` satisface todas las comprobaciones de alcance de Management API. Las operaciones que no tienen una alternativa de alcance detallado requieren `all`, como asignar roles, cambiar las credenciales de conectores y registrar o eliminar factores de MFA.
+
+El método HTTP por sí solo no determina el alcance. Por ejemplo, cuando está disponible la obtención de tokens del proveedor, `GET /api/users/{userId}/social-connectors/{connectorId}/access-token` requiere `all` y una concesión para ese conector. El conector también debe tener activado el almacenamiento de tokens.
+
+### Alcances de lectura \{#read-scopes}
+
+| Alcance (Scope)            | Qué puede leer la aplicación                                                                                                                                                                                                                               |
+| -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `read:users`               | Usuarios, perfiles, datos personalizados, identidades, roles, organizaciones, sesiones, concesiones, dispositivos de confianza, MFA y metadatos de tokens de acceso personales                                                                             |
+| `read:organizations`       | Organizaciones, miembros y sus perfiles, aplicaciones, asignaciones de roles, permisos de miembros, ajustes de aprovisionamiento justo a tiempo (JIT) e invitaciones                                                                                       |
+| `read:organization_roles`  | Roles de organización y sus permisos de organización y de recursos de API                                                                                                                                                                                  |
+| `read:organization_scopes` | Permisos de organización                                                                                                                                                                                                                                   |
+| `read:sign_in_experience`  | Experiencia de inicio de sesión predeterminada, Centro de cuentas, frases personalizadas y campos de perfil, conflictos de nombres de usuario y comprobaciones de la política de contraseñas                                                               |
+| `read:hooks`               | Webhooks y registros recientes de entregas                                                                                                                                                                                                                 |
+| `read:one_time_tokens`     | Metadatos de tokens de un solo uso                                                                                                                                                                                                                         |
+| `read:applications`        | Aplicaciones, aplicaciones SAML, metadatos de secretos, roles, organizaciones, controles de acceso, concesiones de tokens de proveedores, experiencia de inicio de sesión de aplicaciones, dominios de aplicaciones protegidos y ajustes de consentimiento |
+| `read:roles`               | Roles globales, usuarios y aplicaciones asignados, y permisos                                                                                                                                                                                              |
+| `read:api_resources`       | Recursos de API y sus permisos                                                                                                                                                                                                                             |
+| `read:connectors`          | Conectores, fábricas, proveedores de SSO, ajustes de inicio de sesión iniciado por IdP y certificados de firma públicos                                                                                                                                    |
+| `read:tenant_settings`     | Dominios, plantillas de correo electrónico, CAPTCHA, ajustes de OIDC y de sesión, Actions y scripts JWT personalizados, información del sistema y de la licencia, y estado del servicio de recursos de usuario                                             |
+| `read:logs`                | Registros de auditoría, incluidas las entregas individuales de Webhooks por ID                                                                                                                                                                             |
+| `read:dashboard`           | Recuentos de usuarios totales, nuevos y activos                                                                                                                                                                                                            |
+
+### Alcances de escritura \{#write-scopes}
+
+Los alcances de escritura no conceden el alcance de lectura correspondiente. Elige el alcance según el efecto de la operación. Por ejemplo, eliminar la sesión de un usuario requiere `update:users`, mientras que eliminar al usuario requiere `delete:users`.
+
+| Alcance                     | Qué puede hacer la aplicación                                                                                                                                                                     |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `create:users`              | Crear usuarios con roles predeterminados y una contraseña o un hash de contraseña opcionales                                                                                                      |
+| `update:users`              | Cambiar identificadores, perfiles, datos personalizados, suspensión, contraseñas y vencimiento de contraseñas; verificar contraseñas; y revocar sesiones, concesiones o dispositivos de confianza |
+| `delete:users`              | Eliminar usuarios                                                                                                                                                                                 |
+| `create:organizations`      | Crear organizaciones                                                                                                                                                                              |
+| `update:organizations`      | Cambiar los ajustes de la organización y añadir, reemplazar o eliminar miembros                                                                                                                   |
+| `delete:organizations`      | Eliminar organizaciones                                                                                                                                                                           |
+| `update:sign_in_experience` | Cambiar los ajustes predeterminados de inicio de sesión y del Centro de cuentas, gestionar frases personalizadas y campos de perfil, y cambiar el orden de los campos                             |
+| `create:hooks`              | Crear Webhooks                                                                                                                                                                                    |
+| `update:hooks`              | Actualizar y probar Webhooks, rotar claves de firma y volver a enviar eventos fallidos                                                                                                            |
+| `delete:hooks`              | Eliminar Webhooks                                                                                                                                                                                 |
+| `create:one_time_tokens`    | Emitir tokens de un solo uso para enlaces mágicos o verificación                                                                                                                                  |
+| `update:one_time_tokens`    | Verificar y consumir tokens de un solo uso o cambiar su estado                                                                                                                                    |
+| `delete:one_time_tokens`    | Eliminar tokens de un solo uso                                                                                                                                                                    |
+| `create:verification_codes` | Solicitar y enviar códigos de verificación                                                                                                                                                        |
+| `update:verification_codes` | Verificar y consumir códigos de verificación                                                                                                                                                      |
+| `create:subject_tokens`     | Emitir tokens de sujeto para la [suplantación de usuario (User impersonation)](/developers/user-impersonation)                                                                                    |
+
+## Gestionar campos restringidos \{#handle-restricted-fields}
+
+En los tokens sin `all`, Logto oculta credenciales en las respuestas y restringe algunos campos de solicitud. Al actualizar un recurso, crea la solicitud con los campos que quieras cambiar. Copiar una respuesta completa en una solicitud de escritura puede provocar los siguientes errores.
+
+### Credenciales ocultas y errores 400 \{#masked-credentials}
+
+Logto sustituye las cadenas de credenciales no vacías por `******` y los objetos de credenciales por `{}`. Por ejemplo, `config` y `providerConfig` de los conectores SSO devuelven objetos vacíos. Las lecturas de usuarios también omiten los hashes de contraseñas y las credenciales de WebAuthn, aunque se soliciten.
+
+**Todos los valores de encabezado de Webhook** en `config.headers` se ocultan como `******`, incluidos los encabezados que no son secretos. Si vuelves a enviar `******` en un campo de credenciales, se devuelve `400 guard.invalid_input`. Para cambiar el nombre de un Webhook, envía solo su nombre y omite `config`. Si reemplazas `config`, proporciona los valores reales de todos los encabezados que quieras conservar.
+
+Guarda de forma segura las credenciales recién emitidas cuando las recibas. Al crear un Webhook o rotar su clave, se devuelve el nuevo `signingKey`. Al crear un token de un solo uso, se devuelve su `token` sin procesar. Las lecturas posteriores con alcances (Scopes) ocultan esos valores.
+
+### Campos que requieren permisos adicionales \{#additional-permissions}
+
+Si una solicitud devuelve `403 auth.forbidden`, compara los alcances (Scopes) del token con `data.requiredScopes` en la respuesta de error. Comprueba los siguientes campos aunque el token tenga el alcance de la operación.
+
+- **Interfaz de usuario y código personalizados.** Omite `customContent`, `customUiAssets`, `customUiCsp` y `customCss` en las solicitudes `PATCH /api/sign-in-exp` con alcances (Scopes), y omite `customCss` en las solicitudes `POST /api/organizations`, `PATCH /api/organizations/{id}` y `PATCH /api/account-center` con alcances (Scopes). Escribir estos campos requiere `all`. Proporcionar un valor vacío que, de otro modo, sería válido, como `null`, `{}` o `''`, también devuelve `403`.
+- **Conectores de demostración.** En `PATCH /api/sign-in-exp`, cualquier valor no vacío para la consulta `removeUnusedDemoSocialConnector`, incluida la cadena `false`, requiere `all`. Omite el parámetro para dejar los conectores sin cambios.
+- **Política de contraseñas.** `POST /api/sign-in-exp/default/check-password` requiere `read:sign_in_experience`. Incluir un `userId` no vacío en el cuerpo también requiere `read:users`.
+- **Aprovisionamiento JIT.** En `POST /api/one-time-tokens`, una matriz no vacía `context.jitOrganizationIds` o `context.jitOrganizationRoles` requiere `all`.
+
+## Revisar permisos sensibles \{#review-sensitive-permissions}
+
+### Acceso a cuentas de usuario \{#access-to-user-accounts}
+
+Considera que cada uno de estos alcances puede permitir la suplantación de usuario. Restringe su uso a servicios de confianza y autoriza cada solicitud en tu backend.
+
+- `create:users` puede crear una cuenta con una dirección de correo electrónico verificada y una contraseña elegida por quien realiza la llamada.
+- `update:users` puede cambiar los identificadores de inicio de sesión o la contraseña de un usuario existente. También puede cambiar datos personalizados que tus scripts JWT podrían usar en los reclamos (Claims).
+- `create:one_time_tokens` puede emitir un enlace mágico para cualquier dirección de correo electrónico. El enlace puede iniciar sesión como el usuario existente o registrar una cuenta nueva, aunque el registro esté desactivado. El aprovisionamiento JIT por dominio de correo electrónico puede conceder pertenencia a una organización.
+- `create:subject_tokens` por sí solo puede emitir un token de sujeto para la suplantación. Los scripts JWT personalizados reciben el `context` arbitrario de quien realiza la llamada como `subjectTokenContext`. Valídalo antes de usarlo para establecer reclamos (Claims).
+
+:::warning
+`update:users` también permite `POST /api/users/{userId}/password/verify`. Management API no aplica ningún límite de intentos de contraseña ni bloqueo de Sentinel a esta operación. Aplica tus propios límites de intentos por usuario antes de llamarla.
+:::
+
+### Cambios en las políticas de autenticación \{#changes-to-authentication-policies}
+
+| Alcance y operación                                                                   | Impacto en la seguridad                                                                                                                                                                                                                  |
+| ------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `update:sign_in_experience` en `PATCH /api/sign-in-exp`                               | Puede debilitar MFA, el bloqueo de Sentinel (`sentinelPolicy`), CAPTCHA o la política de contraseñas, o activar `socialSignIn.automaticAccountLinking`.                                                                                  |
+| `update:sign_in_experience` en `PATCH /api/account-center`                            | Puede permitir que los usuarios creen tokens de acceso personales al establecer `fields.personalAccessToken` en `'Edit'`, relajar la reautenticación al aumentar `maximumAuthenticationAgeInSeconds` o cambiar `webauthnRelatedOrigins`. |
+| `update:organizations` en `PATCH /api/organizations/{id}` y los endpoints de miembros | Puede desactivar `isMfaRequired` o activar `isTrustedDeviceAllowed`. Los cambios de pertenencia también pueden afectar los requisitos de MFA y el acceso a aplicaciones restringidas a organizaciones.                                   |
+
+En las solicitudes `PATCH /api/sign-in-exp` con alcances (Scopes), las URL no vacías de las condiciones de uso, la política de privacidad, el sitio web de soporte, los redireccionamientos de sesión desconocida, los logotipos de marca y los favicons deben usar `http:` o `https:`. Otros esquemas devuelven `400 guard.invalid_input`.
+
+### Datos visibles para aplicaciones de solo lectura \{#data-visible-to-read-only-apps}
+
+- Con `read:logs`, `GET /api/logs` excluye los eventos `TriggerHook.*`, pero `GET /api/logs/{id}` acepta un `deliveryId` de Webhook. Cualquiera que tenga ese alcance y el ID puede leer el contenido del evento de la entrega y el cuerpo de la respuesta del receptor. Logto excluye `config.headers` y `signingKey`.
+- Con `read:tenant_settings`, las aplicaciones pueden leer el campo `script` de Actions y de las configuraciones JWT personalizadas. Guarda los secretos en variables de entorno, cuyos valores oculta Logto. Nunca incluyas secretos directamente en los scripts.
+
+### Solicitudes salientes \{#outbound-requests}
+
+Con `update:hooks`, quien realiza la llamada puede usar `POST /api/hooks/{id}/test` para enviar una solicitud HTTP POST a una URL proporcionada en `config.url`. Si la respuesta no es 2xx, el error incluye el cuerpo de la respuesta del receptor sin modificar en `data.responseBody`. Logto Cloud usa protección contra la falsificación de solicitudes del lado del servidor (SSRF) para bloquear destinos privados. En instancias autohospedadas, `SSRF_PROTECTION_DISABLED=true` o las excepciones en `SSRF_ALLOWED_ADDRESSES` pueden exponer respuestas internas a quien realiza la llamada.
+
+Evita consultar estos endpoints con frecuencia. Leerlos puede activar comprobaciones en tiempo real del estado de los dominios o solicitudes de metadatos del proveedor de identidad (IdP).
+
+- `GET /api/domains` y `GET /api/domains/{id}`
+- `GET /api/applications/{id}/protected-app-metadata/custom-domains`
+- `GET /api/sso-connectors` y `GET /api/sso-connectors/{id}`
