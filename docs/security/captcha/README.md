@@ -6,10 +6,12 @@ sidebar_position: 2
 
 # CAPTCHA bot protection
 
-CAPTCHA bot protection helps secure your user flows by verifying that users are human, significantly reducing bot attacks. Logto supports leading providers such as Google reCAPTCHA Enterprise and Cloudflare Turnstile.
+CAPTCHA bot protection helps secure your user flows by verifying that users are human, significantly reducing bot attacks. Logto supports leading providers such as Google reCAPTCHA Enterprise, Cloudflare Turnstile, Cap, GeeTest, and Friendly Captcha.
 
 :::note
-CAPTCHA applies to identifier, password, verification-code, registration, and password-recovery actions. It does not apply to [magic link](/end-user-flows/one-time-token) or [passkey sign-in](/end-user-flows/sign-up-and-sign-in/passkey-sign-in), so users who complete sign-in with a magic link or passkey do not need to solve an additional CAPTCHA challenge.
+CAPTCHA is currently configured as a tenant-wide on/off toggle; there is no per-flow or per-action scope setting. It runs on sign-in, registration, and password-recovery forms whenever an interaction is started or re-initialized (for example, submitting a password, starting username registration, or sending a verification code from a form). Entering a verification code or clicking **Resend** on the verification-code screen reuses the current interaction without triggering a new challenge.
+
+CAPTCHA does not apply to social sign-in, enterprise SSO, [magic link](/end-user-flows/one-time-token), or [passkey sign-in](/end-user-flows/sign-up-and-sign-in/passkey-sign-in).
 :::
 
 :::note
@@ -41,3 +43,6 @@ Currently, we support:
 
 - **Google reCAPTCHA Enterprise**
 - **Cloudflare Turnstile**
+- **Cap**
+- **GeeTest**
+- **Friendly Captcha**
