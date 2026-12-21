@@ -2,10 +2,11 @@ import { HttpsProxyAgent } from 'https-proxy-agent';
 import { OpenAI } from 'openai';
 import picocolors from 'picocolors';
 
+import { restoreDocumentId } from './translate.normalize.mjs';
 import { sampleInput, sampleTranslations } from './translate.samples.mjs';
 import { asIsTerms, patterns, terms } from './translate.terms.mjs';
 
-const getModel = () => process.env.OPENAI_MODEL_NAME || 'gpt-4.1';
+const getModel = () => process.env.OPENAI_MODEL_NAME || 'gpt-6-luna';
 
 /** @type {typeof console.log} */
 export const log = (...args) => {
@@ -33,7 +34,7 @@ const buildInstructions = (locale, asIsTerms, terms, patterns) => {
   const isCJK = ['zh', 'ja', 'ko'].includes(locale);
 
   return [
-    'Keep frontmatter keys unchanged. Translate values, except for the `slug` and `tutorial_name` values.',
+    'Keep frontmatter keys unchanged. Translate values, except for the `id`, `slug`, and `tutorial_name` values.',
     'Do not translate JSON keys, inline code, component names, keys, URLs, or file paths.',
     `Do not translate the following terms, including their plural forms: ${asIsTerms.join(', ')}.`,
     `For all the keys in the following JSON object (case-insensitive matching), use the values as translations and append the untranslated content in parentheses. For example, if the JSON object is \`{ "${term1[0]}": "${term1[1]}", "${term2[0]}": "${term2[1]}" }\`, then translate "${term1[0]}" to "${term1[1]} (${term1[0]})" and "${term2[0]}" to "${term2[1]} (${term2[0]})". The JSON object is \`${JSON.stringify(terms)}\`.`,
@@ -43,6 +44,8 @@ const buildInstructions = (locale, asIsTerms, terms, patterns) => {
     locale.startsWith('ja') &&
       'Avoid direct translating "you" or "your" to "あなた" or "あなたの" when translating into Japanese. E.g. "Add authentication to your {framework} application" should be translated to "アプリケーションへ認証機能の追加".',
     locale.startsWith('zh') && 'Prefer "你" over "您" when translating into Chinese.',
+    locale === 'zh-TW' &&
+      'Use Taiwan wording, not Mainland China wording written in Traditional characters. E.g. use 使用者 instead of 用戶 for "user" (用戶端 for "client" is fine), 建立 instead of 創建, 預設 instead of 默認, 設定 instead of 設置, 取得 instead of 獲取, 支援 instead of 支持 (for "support" / "supported"), 文件 instead of 文檔 for "documentation" (use 檔案 for "file"), 資訊 or 訊息 instead of 信息, 資料 instead of 數據, 登入 instead of 登錄, 伺服器 instead of 服務器, 網路 instead of 網絡, 軟體 instead of 軟件, 影片 instead of 視頻, and 外掛 instead of 插件.',
     isCJK &&
       'Ensure there is a space between CJK characters and non-CJK characters in the translated content.',
     'Add spaces around `/` only in prose, never inside URLs, file paths, code, or JSX tags.',
@@ -133,7 +136,6 @@ export class OpenAiTranslate {
           content,
         },
       ],
-      temperature: 0.1,
       stream: true,
     });
 
@@ -171,6 +173,6 @@ export class OpenAiTranslate {
     }
     /* eslint-enable @silverhand/fp/no-let, @silverhand/fp/no-mutation */
 
-    return result;
+    return restoreDocumentId(content, result);
   }
 }

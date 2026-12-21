@@ -13,7 +13,7 @@ Logto supports passkeys (WebAuthn) for both [Multi-Factor Authentication (MFA)](
 Customers always know Passkeys rather than WebAuthn, so what’s the relationship between them, and how to use them? Let's explore these concepts:
 
 - **Passkeys**: A passkey is a FIDO-based, phishing-resistant credential to replace passwords. It utilizes asymmetric public-key cryptography for enhanced security. It can be hardware tokens or security keys, such as USB or Bluetooth devices. Since "Passkeys" is the authentication method displayed to users, it should be used within your product client.
-- **WebAuthn**: It is a JavaScript API developed by the W3C and FIDO Alliance, that empowers web applications authentication with FIDO2 standards. Passkeys is one of the authentication methods WebAuthn supports. In the Logto Console, we professionally refer to this integration as "WebAuthn.”
+- **WebAuthn**: It is a JavaScript API developed by the W3C and FIDO Alliance, that empowers web applications authentication with FIDO2 standards. Passkeys is one of the authentication methods WebAuthn supports. In the Logto Console, this factor is labeled **"Passkeys"** (while APIs and SDKs continue to use the identifier `WebAuthn`).
 
 WebAuthn provides diverse authenticators for users to choose from, available in two types for local and cloud usage:
 
@@ -25,8 +25,8 @@ To delve deeper into the principles and processes of WebAuthn, you can refer to 
 ## Configure passkeys verification for MFA \{#configure-passkeys-verification-for-mfa}
 
 1. Navigate to <CloudLink to="/mfa">Console > Multi-factor authentication</CloudLink>
-2. Enable the "Passkeys (WebAuthn)" factor. Recommend to use Passkeys in combination with other MFA factors (TOTP, SMS, backup codes) to reduce single-factor dependency.
-3. Configure your preferred MFA policy (required vs. optional)
+2. Enable the **Passkeys** factor. Recommend to use Passkeys in combination with other MFA factors (TOTP, SMS, backup codes) to reduce single-factor dependency.
+3. Configure your preferred MFA policy (optional, adaptive, or mandatory)
 4. Save your configuration changes
 
 :::tip
@@ -48,6 +48,56 @@ It's essential to be aware of some limitations when implementing WebAuthn:
 You can use the Account API to build custom account management interfaces where users can add, view, rename, and remove their passkeys. This is useful for creating personalized account centers and enabling cross-device backup scenarios.
 
 For detailed implementation steps and API endpoints, see [Account settings by Account API](/end-user-flows/account-settings/by-account-api#link-a-new-webauthn-passkey).
+
+## Export passkeys \{#export-passkeys}
+
+You can export the WebAuthn credentials Logto stores for a user with the [Management API](/integrate-logto/interact-with-management-api). Use the export to move passkeys to another system that serves WebAuthn on the same domain, so users can keep signing in with their existing passkeys.
+
+Call [`GET /api/users/{userId}/mfa-verifications`](https://openapi.logto.io/operation/operation-listusermfaverifications) with the `includeWebAuthnCredentials` query parameter set to `true`:
+
+```bash
+curl "https://[tenant-id].logto.app/api/users/{userId}/mfa-verifications?includeWebAuthnCredentials=true" \
+  -H 'authorization: Bearer <management-api-access-token>'
+```
+
+Each WebAuthn entry in the response includes the stored credential:
+
+```json
+[
+  {
+    "id": "wv9m3k2x7p1q",
+    "createdAt": "2026-10-12T08:31:24.000Z",
+    "lastUsedAt": "2026-11-02T06:15:09.000Z",
+    "type": "WebAuthn",
+    "agent": "Mozilla/5.0 (Macintosh) ...",
+    "name": "MacBook",
+    "rpId": "auth.example.com",
+    "credentialId": "Ab3dY0n9Kq2LwX8mR4sT1uV6zE",
+    "publicKey": "pQECAyYgASFYIOrE5x...",
+    "counter": 0,
+    "transports": ["internal", "hybrid"]
+  }
+]
+```
+
+| Field          | Description                                                                                             |
+| -------------- | ------------------------------------------------------------------------------------------------------- |
+| `credentialId` | The WebAuthn credential ID, base64url-encoded.                                                          |
+| `publicKey`    | The credential public key in COSE format, base64url-encoded.                                            |
+| `counter`      | The last signature counter (`signCount`) Logto saw for the credential. Many passkeys always report `0`. |
+| `transports`   | The transports the authenticator reported at registration, such as `internal`, `hybrid`, or `usb`.      |
+| `rpId`         | The relying party ID (domain) the credential was registered for.                                        |
+| `createdAt`    | When the credential was registered.                                                                     |
+| `lastUsedAt`   | When the credential was last used to verify the user.                                                   |
+
+Without `includeWebAuthnCredentials`, the response omits `credentialId`, `publicKey`, `counter`, `transports`, and `rpId`. Other MFA factors are returned unchanged. The parameter also works with read-only Management API access, because a credential ID and public key cannot be used to sign in.
+
+When you import the credentials into another system:
+
+- **Keep the same domain.** A passkey only works on the relying party ID it was registered for. The other system must use the exported `rpId` as its WebAuthn relying party ID, which means serving sign-in on that domain, such as your [custom domain](/logto-cloud/custom-domain).
+- **Handle credentials without `rpId`.** Credentials registered before Logto started recording the relying party ID, and not used since, have no `rpId`. They are bound to the domain that served the sign-in page when they were registered, which may not be your current custom domain.
+- **Map the user handle.** Logto registers the UTF-8 bytes of the Logto user ID as the WebAuthn `userHandle`. For passkey sign-in, the authenticator returns this value, so the other system must map it to the migrated user.
+- **Keep the counter.** Store `counter` as the credential's current signature counter, so the other system can continue to detect cloned authenticators.
 
 ## Passkey setup flows \{#passkey-setup-flows}
 

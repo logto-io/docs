@@ -1,0 +1,180 @@
+---
+id: pre-register
+title: 事前登録
+sidebar_label: 事前登録
+sidebar_position: 5
+---
+
+# 事前登録
+
+事前登録アクション（Pre-register Action）は、新規ユーザーが登録できるかどうかを決定します。このアクションは Logto がユーザーを作成する直前に実行されるため、登録が拒否された場合はユーザーが残りません。典型的な用途としては、アカウントが存在する前に ZeroBounce などの外部検証サービスでメールアドレスをチェックすることが挙げられます。
+
+:::note
+セルフホスト型 Logto OSS では、事前登録アクション（Pre-register Action）は v1.47.0 以降が必要です。
+:::
+
+## 実行タイミング \{#when-it-runs}
+
+このアクションは、Experience API の `Register` インタラクション中に、Logto 独自のチェック（登録設定、[メール許可リスト・ブロックリスト](/security/blocklist)、CAPTCHA、必須プロフィール項目）が通過した後に実行されます。ユーザーがまだ必須項目を入力していない場合は、入力完了後にのみアクションが実行されるため、イベントには常に最終的なプロフィールが含まれます。
+
+サインイン体験を通じてユーザーが登録できるすべての方法をカバーします：
+
+- メールまたは電話の認証コード
+- ユーザー名とパスワード
+- ソーシャルコネクターでの初回サインイン
+- エンタープライズシングルサインオン (SSO) での初回サインイン
+- [マジックリンク（ワンタイムトークン）](/end-user-flows/one-time-token)
+
+以下の場合は実行されません：
+
+- 既存ユーザーがサインインする場合
+- [Post first-factor verification](/developers/actions/post-first-factor-verification) アクションがパスワードサインイン時に `createUser` を返す場合
+- 管理者が Console または Management API を通じてユーザーを作成する場合
+- 非推奨の Interaction API (`/api/interaction`) でユーザーが登録する場合
+
+## イベントペイロード \{#event-payload}
+
+`event` の構造は以下の通りです：
+
+```ts
+type PreRegisterEvent = {
+  key: 'action.preRegister';
+  interactionEvent: 'Register';
+  verificationTypes: string[];
+  user: PreRegisterUser;
+  applicationId?: string;
+  request: {
+    ip?: string;
+    userAgent?: string;
+  };
+};
+
+type PreRegisterUser = {
+  username?: string | null;
+  primaryEmail?: string | null;
+  primaryPhone?: string | null;
+  name?: string | null;
+  avatar?: string | null;
+  profile?: Record<string, unknown>;
+  customData?: Record<string, unknown>;
+  // ソーシャルコネクターで登録した場合に存在します。
+  socialIdentity?: {
+    target: string;
+    userInfo: {
+      id: string;
+      email?: string;
+      phone?: string;
+      name?: string;
+      avatar?: string;
+    };
+  };
+  // エンタープライズシングルサインオン (SSO) で登録した場合に存在します。
+  enterpriseSsoIdentity?: {
+    ssoConnectorId: string;
+    issuer: string;
+    identityId: string;
+  };
+};
+```
+
+| フィールド          | 説明                                                                                                                                                                              |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `verificationTypes` | このインタラクションでユーザーが完了した認証の種類。例：`EmailVerificationCode`、`PhoneVerificationCode`、`NewPasswordIdentity`、`Social`、`EnterpriseSso`、`OneTimeToken` など。 |
+| `user`              | Logto がこれから作成しようとしているプロフィール。まだユーザーが存在しないため `id` はありません。                                                                                |
+| `applicationId`     | ユーザーが登録しているアプリケーション（判明している場合）。                                                                                                                      |
+| `request`           | 登録リクエストの IP アドレスとユーザーエージェント。                                                                                                                              |
+
+イベントにはユーザーのパスワードやそのハッシュは一切含まれません。ソーシャルおよびエンタープライズシングルサインオン (SSO) のアイデンティティには、アイデンティティプロバイダーから返された生データは含まれません。
+
+:::note
+イベントには、まだユーザーでない人のメールアドレスや IP アドレスなどの個人情報が含まれます。スクリプトがこれらを外部サービスに送信する場合は、プライバシーポリシーでその処理をカバーしていることを確認してください。
+:::
+
+## 結果 \{#result}
+
+次のいずれかの結果を返します：
+
+```ts
+type PreRegisterResult =
+  | { action: 'allow' }
+  | {
+      action: 'deny';
+      // エンドユーザーに表示されるプレーンテキスト（最大 256 文字）。これを超えると無効になります。
+      message?: string;
+    };
+```
+
+| スクリプトの結果                                       | Logto の動作                                                                |
+| ------------------------------------------------------ | --------------------------------------------------------------------------- |
+| `undefined`, `null`, `{}` または `{ action: 'allow' }` | ユーザーを作成し、登録を続行します。                                        |
+| `{ action: 'deny', message? }`                         | `action.registration_denied` で登録を停止します。ユーザーは作成されません。 |
+| その他の値                                             | `action.general` で登録を停止します（エラーポリシーが `allow` でも同様）。  |
+
+### 拒否した場合のユーザー表示 \{#what-the-user-sees-when-you-deny}
+
+Logto のサインイン体験では、`message` がダイアログで表示されます。`message` がない場合はローカライズされたデフォルト「登録が拒否されました。」が表示されます。エンドユーザー向けにメッセージを書き、検証プロバイダーの応答など内部情報は含めないでください。
+
+Experience API で独自のサインイン UI を構築している場合、ユーザー作成を行う `POST /api/experience/identification` リクエストは HTTP `422` で失敗します：
+
+```json
+{
+  "code": "action.registration_denied",
+  "message": "Your registration was declined.",
+  "data": {
+    "message": "Please sign up with a valid email address."
+  }
+}
+```
+
+`message` はローカライズされたデフォルトであり、`data.message` はスクリプトが返したメッセージ（存在する場合）です。
+
+## メール検証の例 \{#email-validation-example}
+
+この例では、[ZeroBounce 検証 API](https://www.zerobounce.net/docs/email-validation-api-quickstart/) でメールアドレスをチェックし、配信不可またはリスクありと判定されたアドレスを拒否します。API キーはアクションの環境変数 `ZEROBOUNCE_API_KEY` に保存してください。
+
+```js
+const runAction = async ({ event, environmentVariables = {} }) => {
+  const email = event.user.primaryEmail;
+
+  // 招待ユーザーやメールアドレスなしの登録は許可します。
+  if (!email || event.verificationTypes.includes('OneTimeToken')) {
+    return;
+  }
+
+  const query = new URLSearchParams({
+    api_key: environmentVariables.ZEROBOUNCE_API_KEY,
+    email,
+    ip_address: event.request.ip ?? '',
+  });
+  const response = await fetch(`https://api.zerobounce.net/v2/validate?${query}`);
+
+  if (!response.ok) {
+    throw new Error(`ZeroBounce returned ${response.status}`);
+  }
+
+  const result = await response.json();
+
+  if (result.error) {
+    throw new Error('ZeroBounce validation failed');
+  }
+
+  if (['invalid', 'spamtrap', 'abuse', 'do_not_mail'].includes(result.status)) {
+    return { action: 'deny', message: 'Please sign up with a valid email address.' };
+  }
+};
+```
+
+`catch-all` や `unknown` などのステータスはここでは許可されています。これは ZeroBounce がどちらとも判定できないためです。なお、`do_not_mail` には `sales@`、`info@`、`contact@` など配信可能なロールベースアドレス（`sub_status: 'role_based'`）も含まれます。チームで共有アドレスの登録を許可したい場合は `result.sub_status` を確認してください。リストは自分の許容範囲に合わせて調整してください。
+
+## 失敗時の挙動 \{#failure-behavior}
+
+**スクリプトエラー時の動作** 設定により、スクリプトが例外を投げた場合やリクエストが失敗した場合、タイムアウトした場合の挙動が決まります：
+
+- `block`（デフォルト）：`action.general` で登録が失敗し、ユーザーは作成されません。
+- `allow`：アクションが許可したものとして登録が続行されます。
+
+外部検証サービスは、応答時間をすべての登録に追加し、障害や遅延はスクリプトエラーとなります。サービスが利用できない間も登録を許可したい場合は `allow` を、チェックに合格しない限りアカウント作成を許可しない場合は `block` を選択してください。
+
+## 実行の監視 \{#monitor-executions}
+
+各実行は `Action.PreRegister` [監査ログ](/developers/audit-logs) イベントを作成します。どのサインアップが評価されたかを示すため、インタラクションイベント、認証タイプ、アプリケーション ID、ユーザーの `username`、`primaryEmail`、`primaryPhone`、および判定結果を記録します。プロフィールの残りやイベントの `request` フィールド、スクリプトが返した拒否メッセージは記録しません。すべての監査ログエントリと同様に、リクエストの IP アドレスとユーザーエージェントも記録されます。

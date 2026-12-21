@@ -1,0 +1,183 @@
+---
+id: pre-register
+title: Pre-registrar
+sidebar_label: Pre-registrar
+sidebar_position: 5
+---
+
+# Pre-registrar
+
+La Acción de Pre-registrar decide si un nuevo usuario puede registrarse. Se ejecuta justo antes de que Logto cree al usuario, por lo que un registro denegado no deja ningún usuario creado. Un uso típico es comprobar la dirección de correo electrónico con un servicio de validación externo, como ZeroBounce, antes de que exista la cuenta.
+
+:::note
+En Logto OSS autogestionado, la Acción de Pre-registrar requiere la versión v1.47.0 o posterior.
+:::
+
+## Cuándo se ejecuta \{#when-it-runs}
+
+La Acción se ejecuta durante las interacciones de `Register` en la Experience API, después de que hayan pasado las comprobaciones propias de Logto: la configuración de registro, la [lista blanca y lista negra de correos electrónicos](/security/blocklist), CAPTCHA y los campos de perfil requeridos. Si el usuario aún debe completar un campo obligatorio, la Acción solo se ejecuta después de que lo complete, por lo que el evento siempre lleva el perfil final.
+
+Cubre todas las formas en que un usuario puede registrarse a través de la experiencia de inicio de sesión:
+
+- Código de verificación por correo electrónico o teléfono
+- Nombre de usuario y contraseña
+- Primer inicio de sesión con un conector social
+- Primer inicio de sesión con SSO empresarial
+- [Enlace mágico (token de un solo uso)](/end-user-flows/one-time-token)
+
+No se ejecuta cuando:
+
+- Un usuario existente inicia sesión.
+- Una Acción de [verificación posterior al primer factor](/developers/actions/post-first-factor-verification) devuelve `createUser` durante un inicio de sesión por contraseña.
+- Un administrador crea un usuario en la Consola o a través de la Management API.
+- Un usuario se registra a través de la Interaction API obsoleta (`/api/interaction`).
+
+## Carga útil del evento \{#event-payload}
+
+El `event` tiene esta estructura:
+
+```ts
+type PreRegisterEvent = {
+  key: 'action.preRegister';
+  interactionEvent: 'Register';
+  verificationTypes: string[];
+  user: PreRegisterUser;
+  applicationId?: string;
+  request: {
+    ip?: string;
+    userAgent?: string;
+  };
+};
+
+type PreRegisterUser = {
+  username?: string | null;
+  primaryEmail?: string | null;
+  primaryPhone?: string | null;
+  name?: string | null;
+  avatar?: string | null;
+  profile?: Record<string, unknown>;
+  customData?: Record<string, unknown>;
+  // Presente cuando el usuario se registra con un conector social.
+  socialIdentity?: {
+    target: string;
+    userInfo: {
+      id: string;
+      email?: string;
+      phone?: string;
+      name?: string;
+      avatar?: string;
+    };
+  };
+  // Presente cuando el usuario se registra con SSO empresarial.
+  enterpriseSsoIdentity?: {
+    ssoConnectorId: string;
+    issuer: string;
+    identityId: string;
+  };
+};
+```
+
+| Campo               | Descripción                                                                                                                                                                               |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `verificationTypes` | Las verificaciones que el usuario completó en esta interacción, como `EmailVerificationCode`, `PhoneVerificationCode`, `NewPasswordIdentity`, `Social`, `EnterpriseSso` o `OneTimeToken`. |
+| `user`              | El perfil que Logto está a punto de crear. No tiene `id` porque el usuario aún no existe.                                                                                                 |
+| `applicationId`     | La aplicación a través de la cual el usuario se está registrando, si se conoce.                                                                                                           |
+| `request`           | La dirección IP y el user agent de la solicitud de registro.                                                                                                                              |
+
+El evento nunca contiene la contraseña del usuario ni su hash. Las identidades sociales y de SSO empresarial omiten los datos sin procesar devueltos por el proveedor de identidad.
+
+:::note
+El evento contiene datos personales de alguien que aún no es tu usuario, como su dirección de correo electrónico y dirección IP. Si tu script los envía a un servicio externo, asegúrate de que tu política de privacidad cubra ese tratamiento.
+:::
+
+## Resultado \{#result}
+
+Devuelve uno de estos resultados:
+
+```ts
+type PreRegisterResult =
+  | { action: 'allow' }
+  | {
+      action: 'deny';
+      // Texto plano mostrado al usuario final, hasta 256 caracteres. Un mensaje más largo invalida el resultado.
+      message?: string;
+    };
+```
+
+| Resultado del script                               | Qué hace Logto                                                                       |
+| -------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| `undefined`, `null`, `{}`, o `{ action: 'allow' }` | Crea el usuario y continúa el registro.                                              |
+| `{ action: 'deny', message? }`                     | Detiene el registro con `action.registration_denied`. No se crea ningún usuario.     |
+| Cualquier otro valor                               | Detiene el registro con `action.general`, incluso bajo la política de error `allow`. |
+
+### Qué ve el usuario cuando se deniega \{#what-the-user-sees-when-you-deny}
+
+La experiencia de inicio de sesión de Logto muestra el `message` en un diálogo. Sin un `message`, muestra un mensaje predeterminado localizado, "Su registro fue rechazado." Escribe el mensaje para el usuario final y no incluyas detalles internos como la respuesta del proveedor de validación.
+
+Si construyes tu propia interfaz de inicio de sesión sobre la Experience API, la solicitud `POST /api/experience/identification` que crearía al usuario falla con HTTP `422`:
+
+```json
+{
+  "code": "action.registration_denied",
+  "message": "Su registro fue rechazado.",
+  "data": {
+    "message": "Por favor, regístrate con una dirección de correo electrónico válida."
+  }
+}
+```
+
+`message` es el mensaje predeterminado localizado y `data.message` es el mensaje devuelto por el script, cuando lo hay.
+
+## Ejemplo de validación de correo electrónico \{#email-validation-example}
+
+Este ejemplo comprueba la dirección de correo electrónico con la [API de validación de ZeroBounce](https://www.zerobounce.net/docs/email-validation-api-quickstart/) y deniega las direcciones que reporta como no entregables o riesgosas. Guarda la clave de API en las variables de entorno de la Acción como `ZEROBOUNCE_API_KEY`.
+
+```js
+const runAction = async ({ event, environmentVariables = {} }) => {
+  const email = event.user.primaryEmail;
+
+  // Permitir usuarios invitados y registros sin dirección de correo electrónico.
+  if (!email || event.verificationTypes.includes('OneTimeToken')) {
+    return;
+  }
+
+  const query = new URLSearchParams({
+    api_key: environmentVariables.ZEROBOUNCE_API_KEY,
+    email,
+    ip_address: event.request.ip ?? '',
+  });
+  const response = await fetch(`https://api.zerobounce.net/v2/validate?${query}`);
+
+  if (!response.ok) {
+    throw new Error(`ZeroBounce devolvió ${response.status}`);
+  }
+
+  const result = await response.json();
+
+  if (result.error) {
+    throw new Error('La validación de ZeroBounce falló');
+  }
+
+  if (['invalid', 'spamtrap', 'abuse', 'do_not_mail'].includes(result.status)) {
+    return {
+      action: 'deny',
+      message: 'Por favor, regístrate con una dirección de correo electrónico válida.',
+    };
+  }
+};
+```
+
+Estados como `catch-all` y `unknown` están permitidos aquí, porque ZeroBounce no puede confirmarlos de ninguna manera. Ten en cuenta que `do_not_mail` también incluye direcciones basadas en roles entregables como `sales@`, `info@` y `contact@` (`sub_status: 'role_based'`); revisa `result.sub_status` si quieres permitir que equipos se registren con direcciones compartidas. Ajusta la lista según tu propia tolerancia.
+
+## Comportamiento ante fallos \{#failure-behavior}
+
+La configuración **En caso de error de script** decide qué ocurre cuando el script lanza un error, su solicitud falla o se queda sin tiempo:
+
+- `block` (predeterminado): El registro falla con `action.general` y no se crea ningún usuario.
+- `allow`: El registro continúa como si la Acción lo hubiera permitido.
+
+Un servicio de validación externo añade su tiempo de respuesta a cada registro, y una caída o respuesta lenta se convierte en un error de script. Elige `allow` si prefieres dejar pasar los registros mientras el servicio no esté disponible, y `block` si no debe crearse ninguna cuenta sin una verificación aprobada.
+
+## Monitorizar ejecuciones \{#monitor-executions}
+
+Cada ejecución crea un evento de [registro de auditoría](/developers/audit-logs) `Action.PreRegister`. Para mostrar qué registro fue evaluado, conserva el evento de interacción, los tipos de verificación, el ID de la aplicación, el `username`, `primaryEmail` y `primaryPhone` del usuario, y la decisión. No copia el resto del perfil, el campo `request` del evento ni el mensaje de denegación devuelto por el script. Como cada entrada de registro de auditoría, registra la dirección IP y el user agent de la solicitud.

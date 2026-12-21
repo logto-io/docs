@@ -1,0 +1,159 @@
+---
+description: 為機器對機器應用程式選擇 Management API 權限範圍 (Scopes)、請求權杖，並處理遮蔽的憑證與權限錯誤。
+sidebar_position: 1
+---
+
+# Management API 權限範圍 (Scopes)
+
+僅授予每個機器對機器 (Machine-to-machine) 應用程式所需的權限。例如，列出應用程式的服務需要 `read:applications`。若服務也需要列出使用者，則需要 `read:applications` 和 `read:users`。
+
+## 將權限範圍授予應用程式 \{#grant-scopes-to-an-app}
+
+1. 在 <CloudLink to="/roles">主控台 → 角色</CloudLink> 中，建立或開啟一個**機器對機器 (Machine-to-machine)** 角色。
+2. 在**權限 (Permissions)** 下，選取**指派權限 (Assign permissions)**，然後選擇 **Logto Management API**。
+3. 選擇個別的[權限範圍 (scopes)](#scope-catalog)，或使用**選取所有唯讀權限範圍 (Select all read-only scopes)**，選取目前全部 14 個讀取權限範圍。確認選取項目後，按一下**指派權限 (Assign permissions)**。
+4. 在**機器對機器應用程式 (Machine-to-machine apps)** 索引標籤中，將角色指派給你的應用程式。
+
+Management API 權限範圍適用於整個租用戶。只有全域機器對機器角色可以授予這些權限範圍。例如，`update:organizations` 允許應用程式管理租用戶中**任何**組織的成員資格。如果你代表使用者呼叫 API，請先在後端[確認使用者是否有權存取目標組織](/end-user-flows/organization-experience/setup-app-service-with-management-api)。
+
+應用程式可以請求其所有角色所授予的權限範圍。新增唯讀角色不會移除其他角色已授予的任何寫入權限或 `all`。若要將應用程式設為唯讀，請檢查指派給它的每個角色。
+
+## 請求權杖 \{#request-a-token}
+
+請參閱[用戶端憑證範例](/integrate-logto/interact-with-management-api#fetch-an-access-token)。將 `scope` 設為以空格分隔的清單，例如 `read:applications read:users`。檢查回傳的 `scope`，確認 Logto 授予了哪些權限。
+
+Logto 只會核發應用程式請求且透過其角色取得的權限範圍。權杖端點會將 `all` 視為獨立的權限範圍。如果角色只授予 `all`，單獨請求 `read:users` 不會取得該權限。若要從完整存取權限遷移，請授予個別權限範圍、更新用戶端以請求這些權限範圍，然後從應用程式的角色中移除 `all`。
+
+角色變更會影響新核發的權杖。即使你移除了角色，現有的 JWT 仍會保留其權限，直到權杖到期。測試變更時請請求新的權杖，並將用戶端快取的任何權杖納入考量。
+
+### 使用 SDK 請求權限範圍 \{#request-scopes-with-the-sdk}
+
+將 `scopes` 陣列傳入 `createManagementApi`。若服務需要租用戶層級的讀取存取權，請使用 `readonlyManagementApiScopes` 預設值，並搭配你在主控台指派的唯讀權限。
+
+```ts
+import { createManagementApi, readonlyManagementApiScopes } from '@logto/api/management';
+
+const { apiClient } = createManagementApi({
+  tenantId: 'your-tenant-id',
+  clientId: 'your-client-id',
+  clientSecret: 'your-client-secret',
+  scopes: readonlyManagementApiScopes,
+});
+
+const { data, error } = await apiClient.GET('/api/applications');
+```
+
+若只需要較少的權限，請使用 `scopes: ['read:applications', 'read:users']`。使用明確清單時，SDK 會移除重複項目、拒絕空清單，而且絕不會改用 `all`。
+
+提供 `scopes` 時，SDK 會在快取權杖前檢查回傳的權限範圍。如果 Logto 只授予部分請求的權限範圍，SDK 仍會使用該權杖，並針對每組不同的缺少權限範圍警告一次。需要缺少權限範圍的呼叫可能會回傳 `403`。如果 Logto 沒有授予任何權限範圍，或包含未請求的權限範圍，SDK 會擲出 `ClientCredentialsError`，且不會快取權杖。
+
+省略 `scopes` 時，會請求 `all`，但不會在快取前驗證權限範圍。如果應用程式沒有 `all` 授權，SDK 仍會快取回傳的權杖，並在呼叫 API 時發出警告，而非擲出 `ClientCredentialsError`。
+
+## 權限範圍目錄 \{#scope-catalog}
+
+Logto 提供 30 個細緻權限範圍。個別操作請參閱 [Management API 參考文件](https://openapi.logto.io/)。帶有 `all` 的權杖可通過所有 Management API 權限範圍檢查。沒有細緻權限範圍替代方案的操作都需要 `all`，包括指派角色、更改連接器憑證，以及註冊或移除 MFA 因素。
+
+HTTP 方法本身無法決定所需的權限範圍。例如，在可取得提供者權杖的情況下，`GET /api/users/{userId}/social-connectors/{connectorId}/access-token` 需要 `all`，以及該連接器的授權。該連接器也必須啟用權杖儲存功能。
+
+### 讀取權限範圍 \{#read-scopes}
+
+| 權限範圍                   | 應用程式可以讀取的資料                                                                                                        |
+| -------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `read:users`               | 使用者、個人資料、自訂資料、身分、角色、組織、工作階段、授權、信任裝置、MFA 和個人存取權杖中繼資料                            |
+| `read:organizations`       | 組織、成員及其個人資料、應用程式、角色指派、成員權限、即時佈建 (JIT) 設定和邀請                                               |
+| `read:organization_roles`  | 組織角色，以及其組織和 API 資源權限                                                                                           |
+| `read:organization_scopes` | 組織權限                                                                                                                      |
+| `read:sign_in_experience`  | 預設登入體驗、Account Center、自訂詞句和個人資料欄位、使用者名稱衝突，以及密碼政策檢查                                        |
+| `read:hooks`               | Webhook 和近期傳送記錄                                                                                                        |
+| `read:one_time_tokens`     | 一次性權杖中繼資料                                                                                                            |
+| `read:applications`        | 應用程式、SAML 應用程式、機密中繼資料、角色、組織、存取控制、提供者權杖授權、應用程式登入體驗、受保護的應用程式網域和授權設定 |
+| `read:roles`               | 全域角色、已指派的使用者和應用程式，以及權限                                                                                  |
+| `read:api_resources`       | API 資源及其權限                                                                                                              |
+| `read:connectors`          | 連接器、工廠、SSO 提供者、由 IdP 發起的登入設定，以及公開簽署憑證                                                             |
+| `read:tenant_settings`     | 網域、電子郵件範本、CAPTCHA、OIDC 和工作階段設定、Actions 和自訂 JWT 指令碼、系統與授權資訊，以及使用者資產服務狀態           |
+| `read:logs`                | 稽核記錄，包括依 ID 查詢的個別 Webhook 傳送記錄                                                                               |
+| `read:dashboard`           | 使用者總數、新增使用者數和活躍使用者數                                                                                        |
+
+### 寫入權限範圍 \{#write-scopes}
+
+寫入權限範圍不會授予對應的讀取權限範圍。請依據操作的影響選擇權限範圍。例如，刪除使用者的工作階段需要 `update:users`，而刪除使用者則需要 `delete:users`。
+
+| 權限範圍                    | 應用程式可以執行的操作                                                                                     |
+| --------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `create:users`              | 建立使用預設角色的使用者，並可選擇設定密碼或密碼雜湊                                                       |
+| `update:users`              | 變更識別資訊、個人資料、自訂資料、停權狀態、密碼與密碼到期設定、驗證密碼，以及撤銷工作階段、授權或信任裝置 |
+| `delete:users`              | 刪除使用者                                                                                                 |
+| `create:organizations`      | 建立組織                                                                                                   |
+| `update:organizations`      | 變更組織設定，以及新增、取代或移除成員                                                                     |
+| `delete:organizations`      | 刪除組織                                                                                                   |
+| `update:sign_in_experience` | 變更預設登入和 Account Center 設定、管理自訂詞句和個人資料欄位，以及調整欄位順序                           |
+| `create:hooks`              | 建立 Webhook                                                                                               |
+| `update:hooks`              | 更新和測試 Webhook、輪替簽署金鑰，以及重新傳送失敗事件                                                     |
+| `delete:hooks`              | 刪除 Webhook                                                                                               |
+| `create:one_time_tokens`    | 為魔術連結或驗證核發一次性權杖                                                                             |
+| `update:one_time_tokens`    | 驗證並使用一次性權杖，或變更其狀態                                                                         |
+| `delete:one_time_tokens`    | 刪除一次性權杖                                                                                             |
+| `create:verification_codes` | 請求並傳送驗證碼                                                                                           |
+| `update:verification_codes` | 驗證並使用驗證碼                                                                                           |
+| `create:subject_tokens`     | 為[使用者模擬 (User impersonation)](/developers/user-impersonation)核發主體權杖                            |
+
+## 處理受限欄位 \{#handle-restricted-fields}
+
+對於不含 `all` 的權杖，Logto 會在回應中遮蔽憑證，並限制部分請求欄位。更新資源時，請只使用你想變更的欄位來建立請求。將完整回應複製到寫入請求中，可能會造成以下錯誤。
+
+### 遮蔽的憑證與 400 錯誤 \{#masked-credentials}
+
+Logto 會將非空白的憑證字串替換為 `******`，並將憑證物件替換為 `{}`。例如，SSO 連接器的 `config` 和 `providerConfig` 會回傳空物件。即使有提出要求，讀取使用者資料時也會省略密碼雜湊和 WebAuthn 憑證。
+
+`config.headers` 中的**每個 Webhook 標頭值**都會被遮蔽為 `******`，包括非機密標頭。將 `******` 傳回憑證欄位會回傳 `400 guard.invalid_input`。若要重新命名 Webhook，請只傳送名稱並省略 `config`。若要替換 `config`，請提供所有要保留標頭的實際值。
+
+收到新核發的憑證時，請安全地儲存。建立 Webhook 或輪替其金鑰時會回傳新的 `signingKey`。建立一次性權杖時會回傳其原始 `token`。後續使用權限範圍讀取這些值時，值會遭到遮蔽。
+
+### 需要額外權限的欄位 \{#additional-permissions}
+
+如果請求回傳 `403 auth.forbidden`，請將權杖的權限範圍與錯誤回應中的 `data.requiredScopes` 比較。即使權杖具有該操作所需的權限範圍，也請檢查以下欄位。
+
+- **自訂 UI 與程式碼。** 使用受權限範圍限制的 `PATCH /api/sign-in-exp` 請求時，請省略 `customContent`、`customUiAssets`、`customUiCsp` 和 `customCss`；使用受權限範圍限制的 `POST /api/organizations`、`PATCH /api/organizations/{id}` 和 `PATCH /api/account-center` 請求時，請省略 `customCss`。寫入這些欄位需要 `all`。即使提供其他方面有效的空值，例如 `null`、`{}` 或 `''`，仍會回傳 `403`。
+- **示範連接器。** 使用 `PATCH /api/sign-in-exp` 時，`removeUnusedDemoSocialConnector` 查詢參數只要有任何非空白值（包括字串 `false`），就需要 `all`。若要保持連接器不變，請省略此參數。
+- **密碼政策。** `POST /api/sign-in-exp/default/check-password` 需要 `read:sign_in_experience`。在內文中包含非空白的 `userId`，也需要 `read:users`。
+- **JIT 佈建。** 使用 `POST /api/one-time-tokens` 時，非空白的 `context.jitOrganizationIds` 或 `context.jitOrganizationRoles` 陣列需要 `all`。
+
+## 檢查敏感權限 \{#review-sensitive-permissions}
+
+### 存取使用者帳戶 \{#access-to-user-accounts}
+
+請將以下每個權限範圍視為可能允許使用者模擬。僅將它們授予受信任的服務，並在後端授權每個請求。
+
+- `create:users` 可以建立具有已驗證電子郵件地址和由呼叫端選擇密碼的帳戶。
+- `update:users` 可以變更現有使用者的登入識別資訊或密碼，也可以變更 JWT 指令碼可能用於宣告的自訂資料。
+- `create:one_time_tokens` 可以為任何電子郵件地址核發魔術連結。即使停用了註冊功能，該連結仍可用來以現有使用者身分登入，或註冊新帳戶。透過電子郵件網域進行的 JIT 佈建可能會授予組織成員資格。
+- 單獨使用 `create:subject_tokens` 即可核發用於模擬的主體權杖。自訂 JWT 指令碼會將呼叫端提供的任意 `context` 作為 `subjectTokenContext` 接收。使用它來設定宣告前，請先驗證其內容。
+
+:::warning
+`update:users` 也允許呼叫 `POST /api/users/{userId}/password/verify`。Management API 不會對此操作套用密碼嘗試次數速率限制或 Sentinel 鎖定機制。呼叫此操作前，請自行對每位使用者限制嘗試次數。
+:::
+
+### 變更驗證政策 \{#changes-to-authentication-policies}
+
+| 權限範圍與操作                                                           | 安全影響                                                                                                                                                                      |
+| ------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 在 `PATCH /api/sign-in-exp` 使用 `update:sign_in_experience`             | 可以降低 MFA、Sentinel 鎖定 (`sentinelPolicy`)、CAPTCHA 或密碼政策的安全性，或啟用 `socialSignIn.automaticAccountLinking`。                                                   |
+| 在 `PATCH /api/account-center` 使用 `update:sign_in_experience`          | 可以將 `fields.personalAccessToken` 設為 `'Edit'`，讓使用者建立個人存取權杖；藉由提高 `maximumAuthenticationAgeInSeconds` 放寬重新驗證要求；或變更 `webauthnRelatedOrigins`。 |
+| 在 `PATCH /api/organizations/{id}` 和成員端點使用 `update:organizations` | 可以停用 `isMfaRequired` 或啟用 `isTrustedDeviceAllowed`。成員資格變更也可能影響 MFA 要求，以及對受組織限制之應用程式的存取權。                                               |
+
+使用受權限範圍限制的 `PATCH /api/sign-in-exp` 請求時，使用條款、隱私權政策、支援網站、未知工作階段重新導向、品牌標誌和網站圖示的非空白 URL 必須使用 `http:` 或 `https:`。其他通訊協定會回傳 `400 guard.invalid_input`。
+
+### 唯讀應用程式可查看的資料 \{#data-visible-to-read-only-apps}
+
+- 使用 `read:logs` 時，`GET /api/logs` 會排除 `TriggerHook.*` 事件，但 `GET /api/logs/{id}` 接受 Webhook 的 `deliveryId`。任何擁有該權限範圍和 ID 的人，都可以讀取該次傳送的事件內容和接收端回應本文。Logto 會排除 `config.headers` 和 `signingKey`。
+- 使用 `read:tenant_settings` 時，應用程式可以讀取 Actions 和自訂 JWT 設定中的 `script` 欄位。請將機密保存在環境變數中，Logto 會遮蔽其值。絕不要在指令碼中直接寫入機密。
+
+### 對外送出請求 \{#outbound-requests}
+
+使用 `update:hooks` 時，呼叫端可以使用 `POST /api/hooks/{id}/test`，向 `config.url` 提供的 URL 傳送 HTTP POST。若回應不是 2xx，錯誤會在 `data.responseBody` 中原樣包含接收端的回應本文。Logto Cloud 使用伺服器端請求偽造 (SSRF) 防護來封鎖私人目的地。在自架執行個體中，`SSRF_PROTECTION_DISABLED=true` 或 `SSRF_ALLOWED_ADDRESSES` 中的例外設定，可能會讓呼叫端取得內部回應。
+
+請避免頻繁輪詢以下端點。讀取這些端點可能會觸發即時網域狀態檢查或身分提供者中繼資料請求。
+
+- `GET /api/domains` 和 `GET /api/domains/{id}`
+- `GET /api/applications/{id}/protected-app-metadata/custom-domains`
+- `GET /api/sso-connectors` 和 `GET /api/sso-connectors/{id}`

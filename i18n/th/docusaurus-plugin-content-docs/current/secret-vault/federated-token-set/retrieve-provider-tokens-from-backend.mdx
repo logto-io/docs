@@ -1,0 +1,226 @@
+---
+slug: /secret-vault/retrieve-provider-tokens-from-backend
+title: ดึงโทเค็นของผู้ให้บริการจากแบ็กเอนด์
+description: ให้ worker เบื้องหลังดึงโทเค็นการเข้าถึง (Access token) ของผู้ให้บริการโซเชียลที่จัดเก็บไว้ของผู้ใช้จาก Secret Vault โดยใช้ Logto Management API
+---
+
+import Availability from '@components/Availability';
+
+<Availability cloud="comingSoon" oss="comingSoon" />
+
+แอปพลิเคชันของคุณอาจต้องเรียกใช้ API ของผู้ให้บริการบุคคลที่สามในนามของผู้ใช้ แม้ว่าผู้ใช้จะลงชื่อออกจาก Logto แล้วก็ตาม ตัวอย่างเช่น แดชบอร์ดสำหรับนักพัฒนาอาจซิงค์ที่เก็บ GitHub ทุกคืน หรือ AI agent อาจทำงานให้เสร็จหลายชั่วโมงหลังจากผู้ใช้ออกจากระบบไปแล้ว
+
+ด้วย Secret Vault ของ Logto แบ็กเอนด์ของคุณสามารถใช้ข้อมูลประจำตัวแบบเครื่องต่อเครื่อง (M2M) ของตนเองเพื่อดึงโทเค็นการเข้าถึง (Access token) ของผู้ให้บริการที่จัดเก็บไว้ของผู้ใช้ผ่าน Management API ได้ Logto จะจัดการการรีเฟรชโทเค็นโดยอัตโนมัติเมื่อทำได้
+
+การดึงข้อมูลจากแบ็กเอนด์รองรับตัวเชื่อมต่อโซเชียลที่จัดเก็บโทเค็น สำหรับผู้ใช้ที่ลงชื่อเข้าใช้แล้ว [Account API รองรับทั้งการเชื่อมต่อโซเชียลและ SSO สำหรับองค์กร](/secret-vault/federated-token-set#token-retrieval)
+
+## ตั้งค่าการเข้าถึงโทเค็นของผู้ให้บริการ \{#set-up-provider-token-access}
+
+### กำหนดค่าตัวเชื่อมต่อโซเชียล \{#configure-a-social-connector}
+
+1. ใน <CloudLink to="/connectors/social">Console > Connectors > Social connectors</CloudLink> ให้เลือก[ตัวเชื่อมต่อโซเชียลที่รองรับการจัดเก็บโทเค็น](/secret-vault/federated-token-set#social-connectors)
+2. ทำตามคู่มือการตั้งค่าของตัวเชื่อมต่อเพื่อขอขอบเขตหรือสิทธิ์ (Permission) ที่แบ็กเอนด์ของคุณต้องใช้เรียก API ของผู้ให้บริการ หากผู้ให้บริการรองรับโทเค็นรีเฟรช ให้กำหนดค่าให้ออกโทเค็นดังกล่าว เพื่อให้ Logto ต่ออายุการเข้าถึงได้หลังจากผู้ใช้ลงชื่อออก
+3. เปิดใช้ **Store tokens for persistent API access** แล้วบันทึกการเปลี่ยนแปลง
+
+ให้ผู้ใช้ลงชื่อเข้าผ่านตัวเชื่อมต่อ หรือ[เชื่อมโยงบัญชีของตน](/end-user-flows/account-settings/by-account-api#link-a-new-social-connection) หากผู้ใช้เชื่อมโยงบัญชีก่อนที่คุณจะเปิดใช้การจัดเก็บโทเค็น ให้ขอให้ผู้ใช้[อนุญาตอีกครั้ง](/secret-vault/federated-token-set#reauthentication-and-token-renewal) คุณสามารถ[ตรวจสอบสถานะการจัดเก็บโทเค็น](/secret-vault/federated-token-set#checking-token-storage-status) ได้ใน Console
+
+### อนุญาตแบ็กเอนด์ของคุณใน Logto \{#authorize-your-backend-in-logto}
+
+1. ใน <CloudLink to="/applications">Console > Applications</CloudLink> ให้[สร้างแอปแบบเครื่องต่อเครื่อง](/integrate-logto/interact-with-management-api/#create-an-m2m-app)สำหรับ worker ของคุณ หรือเปิดแอป M2M ที่มีอยู่ซึ่งคุณเป็นเจ้าของใน tenant นี้
+2. ในส่วน **Roles** ให้กำหนดบทบาท (Role) ที่มีสิทธิ์ (Permission) `all` บน Logto Management API worker จะร้องขอขอบเขตนี้เมื่อยืนยันตัวตนกับ Logto
+3. ในส่วน **Provider token access** ให้เปิดการเข้าถึงตัวเชื่อมต่อโซเชียลที่คุณกำหนดค่าไว้ แล้วเลือกยืนยัน คัดลอก **connector ID** ที่แสดงใต้ชื่อ ตัว worker จะใช้ ID นี้เพื่อขอโทเค็นที่จัดเก็บผ่านตัวเชื่อมต่อนั้นโดยเฉพาะ
+
+:::caution
+สิทธิ์ (Permission) `all` ยังอนุญาตให้แอป M2M ให้สิทธิ์เข้าถึงตัวเชื่อมต่อใดก็ได้แก่ตนเองด้วย กำหนดสิทธิ์นี้ให้เฉพาะแบ็กเอนด์ที่เชื่อถือได้เท่านั้น
+
+เรากำลังพัฒนาสิทธิ์แบบละเอียดเพื่อแยกการดึงโทเค็นของผู้ให้บริการออกจากการจัดการการเข้าถึงตัวเชื่อมต่อ
+:::
+
+### ระบุผู้ใช้และบัญชีที่เชื่อมโยงไว้ \{#identify-the-user-and-linked-account}
+
+สิทธิ์ที่ให้กับตัวเชื่อมต่อครอบคลุม**ผู้ใช้ทุกคนที่เชื่อมโยงผ่านตัวเชื่อมต่อนั้น**และมีโทเค็นที่จัดเก็บไว้ ก่อนเข้าคิวงาน ให้ตรวจสอบว่าผู้ใช้ที่ลงชื่อเข้าใช้สามารถดำเนินการตามที่ร้องขอได้ บันทึก ID เหล่านี้ไปกับงานโดยใช้ข้อมูลฝั่งเซิร์ฟเวอร์ที่เชื่อถือได้
+
+| ค่า                  | ที่มา                                                                                                                                                                                                                     |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| ID ผู้ใช้ Logto      | ID ของผู้ใช้ที่ลงชื่อเข้าใช้ใน Logto                                                                                                                                                                                      |
+| ID ตัวเชื่อมต่อ      | ID ที่แสดงใต้ **Provider token access** สำหรับแอป M2M ของคุณ                                                                                                                                                              |
+| ID บัญชีผู้ให้บริการ | ฟิลด์ `identity.userId` ที่ส่งกลับจาก `GET /api/users/{userId}/identities/{target}` โดย `target` คือ [ชื่อผู้ให้บริการข้อมูลระบุตัวตนของตัวเชื่อมต่อ](/connectors/connector-data-structure#target-identity-provider-name) |
+
+worker ใช้ ID ผู้ใช้ Logto และ ID ตัวเชื่อมต่อเพื่อดึงโทเค็น ก่อนเรียก API ของผู้ให้บริการ ให้เปรียบเทียบ `identity_id` ที่ได้รับกลับมากับ ID บัญชีผู้ให้บริการที่บันทึกไว้ หากไม่ตรงกัน ผู้ใช้อาจเชื่อมโยงบัญชีอื่นไว้ ให้หยุดงานเพื่อหลีกเลี่ยงการดำเนินการกับบัญชีที่ไม่ถูกต้อง
+
+## ตัวอย่าง: ดึงโทเค็นและเรียกใช้ GitHub \{#retrieve-the-token-and-call-github}
+
+หากต้องการซิงค์ที่เก็บสำหรับแดชบอร์ดนักพัฒนาทุกคืน worker จะใช้โทเค็นสองรายการ **โทเค็น Management API** ช่วยให้ worker ขอ Logto ดึงโทเค็นที่จัดเก็บไว้ของผู้ใช้ได้ ส่วน**โทเค็นการเข้าถึง (Access token) ของ GitHub** ช่วยให้ worker แสดงรายการที่เก็บในนามของผู้ใช้ได้
+
+```mermaid
+sequenceDiagram
+    participant Worker as แบ็กเอนด์ของคุณ
+    participant Logto
+    participant GitHub
+    Worker->>Logto: ยืนยันตัวตนด้วยข้อมูลประจำตัว M2M
+    Logto-->>Worker: โทเค็น Management API
+    Worker->>Logto: ขอรับโทเค็นสำหรับผู้ใช้และตัวเชื่อมต่อ
+    opt โทเค็นที่จัดเก็บไว้หมดอายุและมีโทเค็นรีเฟรช
+        Logto->>GitHub: รีเฟรชโทเค็นการเข้าถึงของผู้ใช้
+        GitHub-->>Logto: ชุดโทเค็นใหม่
+    end
+    Logto-->>Worker: โทเค็นการเข้าถึง (Access token) ของ GitHub และ ID บัญชี
+    Worker->>GitHub: แสดงรายการที่เก็บด้วยโทเค็น GitHub
+    GitHub-->>Worker: ที่เก็บที่เข้าถึงได้
+```
+
+### กำหนดค่า GitHub App ของคุณ \{#configure-your-github-app}
+
+ทำตาม[คู่มือการตั้งค่า GitHub App](/integrations/github-app#get-started) เพื่อเชื่อมต่อ GitHub App กับ Logto ใช้การตั้งค่าเหล่านี้เพื่อแสดงรายการที่เก็บ
+
+| ที่ไหน                       | การตั้งค่า                                 | สิ่งที่ต้องกำหนดค่า                                                                              |
+| ---------------------------- | ------------------------------------------ | ------------------------------------------------------------------------------------------------ |
+| GitHub App                   | สิทธิ์ของที่เก็บ                           | ใช้สิทธิ์ **Metadata** แบบ **Read-only** ก็เพียงพอสำหรับการแสดงรายการที่เก็บ                     |
+| GitHub App                   | การติดตั้ง                                 | ติดตั้งแอปในบัญชีหรือองค์กรที่เป็นเจ้าของที่เก็บ แล้วเลือกที่เก็บที่จะรวม                        |
+| GitHub App                   | **Expire user authorization tokens**       | เปิดการตั้งค่านี้ไว้ เพื่อให้ GitHub ออกโทเค็นรีเฟรชที่ Logto ใช้ได้เมื่อโทเค็นการเข้าถึงหมดอายุ |
+| ตัวเชื่อมต่อโซเชียลของ Logto | **Scope**                                  | เว้นว่างไว้ กำหนดสิทธิ์ของที่เก็บในการตั้งค่า GitHub App                                         |
+| ตัวเชื่อมต่อโซเชียลของ Logto | **Store tokens for persistent API access** | เปิดตัวเลือกนี้เพื่อให้ Logto จัดเก็บโทเค็นของผู้ใช้ใน Secret Vault                              |
+
+ให้ผู้ใช้ลงชื่อเข้าใช้ด้วย GitHub หรือ[เชื่อมโยงบัญชี GitHub ของตน](/integrations/github-app#link-or-unlink-a-github-account) ตรวจสอบให้แน่ใจว่า[แอป M2M ของคุณมีสิทธิ์เข้าถึงตัวเชื่อมต่อนี้](#authorize-your-backend-in-logto)
+
+เมื่อ[ค้นหาบัญชีที่เชื่อมโยงไว้](#identify-the-user-and-linked-account) ให้ใช้ `github` เป็น `target` ของตัวเชื่อมต่อ บันทึก `identity.userId` ที่ได้รับกลับมากับงาน
+
+เรียกใช้ JavaScript ทั้งสามส่วนตามลำดับใน Node.js module เดียว (`.mjs`) โค้ดตัวอย่างจะอ่านการกำหนดค่าของ worker และค่าที่บันทึกไว้กับงานจากตัวแปรสภาพแวดล้อม
+
+### ขั้นตอนที่ 1: รับโทเค็น Management API \{#get-a-management-api-token}
+
+ใช้ ID และ secret ของแอป M2M ใน Logto เป็น `APP_ID` และ `APP_SECRET` ขอขอบเขต `all` ด้วย [client credentials grant](/quick-starts/m2m#request-an-access-token)
+
+สำหรับ Logto Cloud ให้ตั้งค่า `LOGTO_ENDPOINT` เป็น `https://<tenant-id>.logto.app` และ `MANAGEMENT_API_RESOURCE` เป็น `https://<tenant-id>.logto.app/api` สำหรับ Logto ที่โฮสต์เอง ให้ใช้ endpoint ของการติดตั้งใช้งานและ [ตัวระบุ Management API](/integrate-logto/interact-with-management-api/#what-is-logto-management-api)
+
+```js
+const { LOGTO_ENDPOINT, MANAGEMENT_API_RESOURCE, APP_ID, APP_SECRET } = process.env;
+const credentials = Buffer.from(`${APP_ID}:${APP_SECRET}`).toString('base64');
+
+const response = await fetch(`${LOGTO_ENDPOINT}/oidc/token`, {
+  method: 'POST',
+  headers: { Authorization: `Basic ${credentials}` },
+  body: new URLSearchParams({
+    grant_type: 'client_credentials',
+    resource: MANAGEMENT_API_RESOURCE,
+    scope: 'all',
+  }),
+});
+
+if (!response.ok) {
+  throw new Error(`การยืนยันตัวตนของ worker ล้มเหลว (HTTP ${response.status})`);
+}
+const { access_token: managementToken } = await response.json();
+```
+
+### ขั้นตอนที่ 2: ดึงโทเค็นการเข้าถึง (Access token) GitHub ของผู้ใช้ \{#retrieve-the-users-github-access-token}
+
+ตั้งค่า `LOGTO_USER_ID` และ `CONNECTOR_ID` เป็น ID ผู้ใช้ Logto และ ID ตัวเชื่อมต่อที่บันทึกไว้กับงาน ตั้งค่า `EXPECTED_GITHUB_USER_ID` เป็น ID บัญชี GitHub ที่บันทึกไว้
+
+ส่งโทเค็น Management API ไปยัง `GET /api/users/{userId}/social-connectors/{connectorId}/access-token` Logto จะตรวจสอบสิทธิ์ของตัวเชื่อมต่อนี้ หากโทเค็นการเข้าถึงที่จัดเก็บไว้หมดอายุและมีโทเค็นรีเฟรช Logto จะพยายามรีเฟรชให้ โทเค็นรีเฟรชจะยังคงอยู่ใน Secret Vault
+
+```js
+const { LOGTO_USER_ID, CONNECTOR_ID, EXPECTED_GITHUB_USER_ID } = process.env;
+const tokenResponse = await fetch(
+  `${LOGTO_ENDPOINT}/api/users/${LOGTO_USER_ID}/social-connectors/${CONNECTOR_ID}/access-token`,
+  { headers: { Authorization: `Bearer ${managementToken}` } }
+);
+
+if (!tokenResponse.ok) {
+  const { code } = await tokenResponse.json();
+  const retryAfter = tokenResponse.headers.get('Retry-After');
+  const hint = retryAfter ? ` ลองใหม่หลังจาก ${retryAfter} วินาที` : '';
+  throw new Error(`ดึงโทเค็นไม่สำเร็จ (HTTP ${tokenResponse.status}, ${code}).${hint}`);
+}
+const { access_token: githubToken, identity_id: githubUserId } = await tokenResponse.json();
+```
+
+การตอบกลับที่สำเร็จจะมีโทเค็นการเข้าถึง (Access token) ของ GitHub และ ID ของบัญชี GitHub ที่โทเค็นนั้นเป็นของบัญชีดังกล่าว
+
+```json
+{
+  "access_token": "<github-access-token>",
+  "identity_id": "12345678"
+}
+```
+
+### ขั้นตอนที่ 3: แสดงรายการที่เก็บ GitHub ของผู้ใช้ \{#list-the-users-github-repositories}
+
+ตรวจสอบว่าโทเค็นเป็นของบัญชี GitHub ที่คาดไว้ จากนั้นเรียก endpoint `GET /user/repos` ของ GitHub
+
+```js
+if (!githubUserId || githubUserId !== EXPECTED_GITHUB_USER_ID) {
+  throw new Error('บัญชี GitHub ที่เชื่อมโยงไว้มีการเปลี่ยนแปลง ให้หยุดงานนี้');
+}
+
+const reposResponse = await fetch('https://api.github.com/user/repos', {
+  headers: { Authorization: `Bearer ${githubToken}` },
+});
+if (!reposResponse.ok) {
+  throw new Error(`คำขอ GitHub ล้มเหลว (HTTP ${reposResponse.status})`);
+}
+const repositories = await reposResponse.json();
+console.log(repositories.map((repo) => repo.full_name));
+```
+
+โค้ดนี้จะแสดงที่เก็บหน้าแรกที่ทั้งผู้ใช้และ GitHub App เข้าถึงได้
+
+<details>
+<summary>เรียกใช้ตัวอย่างทั้งหมดใน Bash</summary>
+
+ใช้ `curl` เวอร์ชัน 7.84 ขึ้นไป และ `jq` พร้อมตัวแปรสภาพแวดล้อมเดียวกับตัวอย่าง JavaScript
+
+```bash
+set -euo pipefail
+
+# ยืนยันตัวตนของ worker กับ Logto
+basic_auth=$(printf '%s' "${APP_ID}:${APP_SECRET}" | base64 | tr -d '\n')
+management_token=$(
+  curl --fail --silent --show-error "${LOGTO_ENDPOINT}/oidc/token" \
+    --header @- \
+    --data-urlencode 'grant_type=client_credentials' \
+    --data-urlencode "resource=${MANAGEMENT_API_RESOURCE}" \
+    --data-urlencode 'scope=all' <<< "Authorization: Basic ${basic_auth}" | jq -er '.access_token'
+)
+
+# ดึงโทเค็นของผู้ให้บริการของผู้ใช้จาก Secret Vault
+if ! provider_response=$(
+  curl --fail-with-body --silent --show-error \
+    "${LOGTO_ENDPOINT}/api/users/${LOGTO_USER_ID}/social-connectors/${CONNECTOR_ID}/access-token" \
+    --write-out '%{onerror}%{stderr}HTTP %{response_code} (Retry-After: %header{retry-after})\n' \
+    --header @- <<< "Authorization: Bearer ${management_token}"
+); then
+  jq -r '.code // empty' <<< "${provider_response}" >&2
+  exit 1
+fi
+
+# ผู้ใช้อาจเชื่อมโยงบัญชี GitHub อื่นหลังจากงานเข้าคิวแล้ว
+provider_user_id=$(jq -er '.identity_id' <<< "${provider_response}")
+if [[ "${provider_user_id}" != "${EXPECTED_GITHUB_USER_ID}" ]]; then
+  echo 'บัญชี GitHub ที่เชื่อมโยงไว้มีการเปลี่ยนแปลง ให้หยุดงานนี้' >&2
+  exit 1
+fi
+
+github_token=$(jq -er '.access_token' <<< "${provider_response}")
+curl --fail --silent --show-error 'https://api.github.com/user/repos' \
+  --header @- <<< "Authorization: Bearer ${github_token}" | jq -r '.[].full_name'
+```
+
+</details>
+
+## จัดการข้อผิดพลาดในการดึงโทเค็น \{#handle-token-retrieval-errors}
+
+หากการดึงข้อมูลล้มเหลว ให้ใช้สถานะ HTTP และรหัสข้อผิดพลาดของ Logto เพื่อตัดสินใจว่า worker ควรทำอย่างไร
+
+| สถานะ HTTP | สิ่งที่ควรทำ                                                                                                                                                                                                                                                                                                   |
+| ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `401`      | สำหรับ `secrets.third_party_token_set.access_token_expired` ให้พักงานไว้และลองดึงข้อมูลอีกครั้งหลังจากผู้ใช้[ต่ออายุการอนุญาตของผู้ให้บริการในแอปของคุณ](/secret-vault/federated-token-set#reauthentication-and-token-renewal) หากโทเค็น Management API ไม่ถูกต้อง ให้ขอโทเค็นใหม่ด้วยข้อมูลประจำตัวของ worker |
+| `403`      | หยุดงาน ตรวจสอบขอบเขตของแอป สิทธิ์ที่ให้กับตัวเชื่อมต่อ และตรวจสอบว่าผู้ใช้ถูกระงับหรือไม่                                                                                                                                                                                                                     |
+| `404`      | หยุดงาน ตรวจสอบว่าผู้ใช้ ข้อมูลระบุตัวตนที่เชื่อมโยง และโทเค็นที่จัดเก็บไว้ยังคงมีอยู่หรือไม่                                                                                                                                                                                                                  |
+| `429`      | รออย่างน้อยตามจำนวนวินาทีที่ระบุในส่วนหัว `Retry-After` ก่อนลองอีกครั้ง                                                                                                                                                                                                                                        |
+
+## เพิกถอนการเข้าถึง \{#revoke-access}
+
+ใน **Applications > แอป M2M ของคุณ > Provider token access** ให้ปิดตัวเชื่อมต่อแล้วเลือกยืนยัน Logto จะตรวจสอบสิทธิ์ทุกครั้งที่มีการดึงข้อมูล ขณะที่ปิดสิทธิ์ไว้ การดึงข้อมูลจะล้มเหลวแม้จะมีโทเค็น Management API อยู่แล้ว โทเค็นการเข้าถึงที่ worker ดึงมาแล้วอาจยังใช้ได้จนกว่าจะหมดอายุหรือผู้ให้บริการเพิกถอน
+
+หาก secret ของ worker รั่วไหล ให้หมุนเวียน secret และนำ secret ที่ถูกโจมตีออก โทเค็น Management API ที่ออกไปแล้วและมีสิทธิ์ `all` สามารถจัดการสิทธิ์ได้จนกว่าโทเค็นจะหมดอายุ ตรวจสอบการเปลี่ยนแปลงข้อมูลประจำตัวของแอป การกำหนดบทบาท M2M และสิทธิ์โทเค็นของผู้ให้บริการที่เกิดขึ้นระหว่างที่ข้อมูลรั่วไหล เนื่องจากการเปลี่ยนแปลงเหล่านั้นอาจยังคงมีผลหลังจากโทเค็นหมดอายุ

@@ -43,6 +43,6 @@ Currently, we support:
 
 - **Google reCAPTCHA Enterprise**
 - **Cloudflare Turnstile**
-- **Cap**
-- **GeeTest**
-- **Friendly Captcha**
+- **[GeeTest](/security/captcha/geetest)**
+- **[Friendly Captcha](/security/captcha/friendly-captcha)**
+- **[Cap](/security/captcha/cap)**

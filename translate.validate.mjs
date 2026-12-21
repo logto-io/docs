@@ -1,6 +1,8 @@
 import { ESLint } from 'eslint';
+import { load } from 'js-yaml';
 
 import {
+  frontMatterPattern,
   normalizeTranslatedMdx,
   normalizeTranslatedMdxAfterAutofix,
 } from './translate.normalize.mjs';
@@ -8,11 +10,29 @@ import {
 const autofix = new ESLint({ fix: true });
 const validate = new ESLint();
 
+const validateFrontMatter = (content, filePath) => {
+  const match = frontMatterPattern.exec(content);
+
+  if (!match) {
+    return;
+  }
+
+  try {
+    load(match[1]);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(`Invalid translated MDX front matter: ${filePath}\n${message}`, {
+      cause: error,
+    });
+  }
+};
+
 /** Normalize and lint before writing, so failed translations can be retried without replacing a file. */
 export const prepareTranslatedMdx = async (content, filePath) => {
   const normalized = normalizeTranslatedMdx(content);
   const [fixed] = await autofix.lintText(normalized, { filePath });
   const output = normalizeTranslatedMdxAfterAutofix(fixed?.output ?? normalized);
+  validateFrontMatter(output, filePath);
   const [result] = await validate.lintText(output, { filePath });
 
   if (

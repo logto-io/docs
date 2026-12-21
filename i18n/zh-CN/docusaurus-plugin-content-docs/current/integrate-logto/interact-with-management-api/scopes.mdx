@@ -1,0 +1,159 @@
+---
+description: 为机器对机器应用选择 Management API 权限 (Scopes)、请求令牌，并处理被遮盖的凭据和权限错误。
+sidebar_position: 1
+---
+
+# Management API 权限 (Scopes)
+
+只为每个机器对机器 (Machine-to-machine) 应用授予它所需的权限 (Permissions)。例如，列出应用程序的服务需要 `read:applications`。如果服务还需要列出用户，则需要同时具备 `read:applications` 和 `read:users`。
+
+## 为应用授予权限 (Scopes) \{#grant-scopes-to-an-app}
+
+1. 在 <CloudLink to="/roles">控制台 → 角色 (Roles)</CloudLink> 中，创建或打开一个**机器对机器 (Machine-to-machine)** 角色。
+2. 在**权限 (Permissions)** 下，选择**分配权限 (Assign permissions)**，然后选择 **Logto Management API**。
+3. 选择单独的[权限 (Scopes)](#scope-catalog)，或使用**选择所有只读权限 (Scopes)** 选中当前全部 14 个只读权限 (Scopes)。检查所选内容，然后点击**分配权限 (Assign permissions)**。
+4. 在**机器对机器应用**标签页中，为你的应用分配该角色。
+
+Management API 权限 (Scopes) 对整个租户生效。只有全局机器对机器角色可以授予这些权限 (Scopes)。例如，`update:organizations` 允许应用管理租户中**任何**组织的成员资格。如果你代表用户调用 API，请先在后端[检查该用户对目标组织的访问权限](/end-user-flows/organization-experience/setup-app-service-with-management-api)。
+
+应用可以请求其所有角色所授予权限 (Permissions) 的组合。添加只读角色不会移除其他角色授予的任何写入权限或 `all`。若要让应用仅具备只读权限，请检查分配给它的每个角色。
+
+## 请求令牌 \{#request-a-token}
+
+按照[客户端凭据示例](/integrate-logto/interact-with-management-api#fetch-an-access-token)操作。将 `scope` 设置为空格分隔的列表，例如 `read:applications read:users`。检查返回的 `scope`，以查看 Logto 授予了哪些权限 (Permissions)。
+
+Logto 只会签发应用请求且通过其角色获得的权限 (Scopes)。令牌端点会将 `all` 视为单独的权限 (Scope)。如果某个角色只授予了 `all`，单独请求 `read:users` 不会获得它。若要从完整访问权限迁移，请先授予各个权限 (Scopes)，更新客户端以请求这些权限，然后从应用的角色中移除 `all`。
+
+角色变更会影响新签发的令牌。即使你移除了角色，现有 JWT 在过期前仍保留其权限 (Permissions)。测试变更时，请请求新令牌，并考虑客户端缓存的任何令牌。
+
+### 使用 SDK 请求权限 (Scopes) \{#request-scopes-with-the-sdk}
+
+将 `scopes` 数组传递给 `createManagementApi`。对于需要租户范围内读取访问权限的服务，请使用 `readonlyManagementApiScopes` 预设，并确保其中包含你在控制台中分配的只读权限 (Permissions)。
+
+```ts
+import { createManagementApi, readonlyManagementApiScopes } from '@logto/api/management';
+
+const { apiClient } = createManagementApi({
+  tenantId: 'your-tenant-id',
+  clientId: 'your-client-id',
+  clientSecret: 'your-client-secret',
+  scopes: readonlyManagementApiScopes,
+});
+
+const { data, error } = await apiClient.GET('/api/applications');
+```
+
+如果需要更精简的权限集合，可以使用 `scopes: ['read:applications', 'read:users']`。使用明确的列表时，SDK 会移除重复项、拒绝空列表，并且不会回退到 `all`。
+
+提供 `scopes` 时，SDK 会在缓存令牌前检查返回的权限 (Scopes)。如果 Logto 只授予了部分请求的权限，SDK 会使用该令牌，并针对每组不同的缺失权限警告一次。需要缺失权限 (Scope) 的调用可能会返回 `403`。如果 Logto 未授予任何权限，或返回了未请求的权限，SDK 会抛出 `ClientCredentialsError`，且不会缓存令牌。
+
+省略 `scopes` 时，SDK 会请求 `all`，但不会在缓存前验证权限 (Scope)。如果应用没有 `all` 授权，SDK 仍会缓存返回的令牌，并在进行 API 调用时发出警告，而不是抛出 `ClientCredentialsError`。
+
+## 权限 (Scope) 目录 \{#scope-catalog}
+
+Logto 提供 30 个细粒度权限 (Scopes)。如需查看各项操作，请查阅 [Management API 参考文档](https://openapi.logto.io/)。具有 `all` 的令牌会满足所有 Management API 权限 (Scope) 检查。没有细粒度替代权限的操作需要 `all`，包括分配角色、更改连接器凭据，以及注册或移除 MFA 因素。
+
+权限 (Scope) 不能仅根据 HTTP 方法来判断。例如，如果支持获取提供商令牌，`GET /api/users/{userId}/social-connectors/{connectorId}/access-token` 需要 `all`，以及该连接器的授权。连接器还必须启用令牌存储。
+
+### 读取权限 (Scopes) \{#read-scopes}
+
+| 权限 (Scope)               | 应用可以读取的内容                                                                                                                    |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `read:users`               | 用户、个人资料、自定义数据、身份、角色 (Roles)、组织 (Organizations)、会话、授权、受信任设备、MFA 和个人访问令牌元数据                |
+| `read:organizations`       | 组织 (Organizations)、成员及其个人资料、应用程序、角色分配、成员权限 (Permissions)、即时 (JIT) 设置和邀请                             |
+| `read:organization_roles`  | 组织角色及其组织和 API 资源权限 (Permissions)                                                                                         |
+| `read:organization_scopes` | 组织权限 (Permissions)                                                                                                                |
+| `read:sign_in_experience`  | 默认登录体验、Account Center、自定义短语和个人资料字段、用户名冲突，以及密码策略检查                                                  |
+| `read:hooks`               | Webhook 和最近的投递日志                                                                                                              |
+| `read:one_time_tokens`     | 一次性令牌元数据                                                                                                                      |
+| `read:applications`        | 应用程序、SAML 应用、密钥元数据、角色 (Roles)、组织 (Organizations)、访问控制、提供商令牌授权、应用登录体验、受保护应用域名和授权设置 |
+| `read:roles`               | 全局角色、已分配的用户和应用程序，以及权限 (Permissions)                                                                              |
+| `read:api_resources`       | API 资源及其权限 (Permissions)                                                                                                        |
+| `read:connectors`          | 连接器、工厂、SSO 提供商、由 IdP 发起的登录设置，以及公开签名证书                                                                     |
+| `read:tenant_settings`     | 域名、电子邮件模板、CAPTCHA、OIDC 和会话设置、Actions 和自定义 JWT 脚本、系统和许可证信息，以及用户资源服务状态                       |
+| `read:logs`                | 审计日志，包括按 ID 查询的单个 Webhook 投递记录                                                                                       |
+| `read:dashboard`           | 用户总数、新增用户数和活跃用户数                                                                                                      |
+
+### 写入权限 (Scopes) \{#write-scopes}
+
+写入权限 (Scopes) 不会授予相应的读取权限 (Scope)。根据操作的影响选择权限 (Scope)。例如，删除用户会话需要 `update:users`，而删除用户则需要 `delete:users`。
+
+| 权限 (Scope)                | 应用可以执行的操作                                                                                       |
+| --------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `create:users`              | 创建用户，并为其分配默认角色；可选提供密码或密码哈希                                                     |
+| `update:users`              | 更改标识符、个人资料、自定义数据、暂停状态、密码和密码过期设置，验证密码，以及撤销会话、授权或受信任设备 |
+| `delete:users`              | 删除用户                                                                                                 |
+| `create:organizations`      | 创建组织                                                                                                 |
+| `update:organizations`      | 更改组织设置，以及添加、替换或移除成员                                                                   |
+| `delete:organizations`      | 删除组织                                                                                                 |
+| `update:sign_in_experience` | 更改默认登录和 Account Center 设置、管理自定义短语和个人资料字段，以及重新排序字段                       |
+| `create:hooks`              | 创建 Webhook                                                                                             |
+| `update:hooks`              | 更新和测试 Webhook、轮换签名密钥，以及重新投递失败的事件                                                 |
+| `delete:hooks`              | 删除 Webhook                                                                                             |
+| `create:one_time_tokens`    | 为魔法链接或验证签发一次性令牌                                                                           |
+| `update:one_time_tokens`    | 验证并使用一次性令牌，或更改其状态                                                                       |
+| `delete:one_time_tokens`    | 删除一次性令牌                                                                                           |
+| `create:verification_codes` | 请求并发送验证码                                                                                         |
+| `update:verification_codes` | 验证并使用验证码                                                                                         |
+| `create:subject_tokens`     | 为[用户模拟](/developers/user-impersonation)签发主体令牌                                                 |
+
+## 处理受限字段 \{#handle-restricted-fields}
+
+对于不含 `all` 的令牌，Logto 会在响应中遮盖凭据，并限制某些请求字段。更新资源时，请根据你要更改的字段构建请求。将完整响应复制到写入请求中可能会导致以下错误。
+
+### 被遮盖的凭据和 400 错误 \{#masked-credentials}
+
+Logto 会将非空凭据字符串替换为 `******`，并将凭据对象替换为 `{}`。例如，SSO 连接器的 `config` 和 `providerConfig` 会返回空对象。即使请求用户读取密码哈希和 WebAuthn 凭据，响应也会省略这些内容。
+
+`config.headers` 中的**每个 Webhook 标头值**都会被遮盖为 `******`，包括非机密标头。将 `******` 发送回凭据字段会返回 `400 guard.invalid_input`。若要重命名 Webhook，只发送其名称，并省略 `config`。如果要替换 `config`，请为所有要保留的标头提供实际值。
+
+收到新签发的凭据后，请安全保存。创建 Webhook 或轮换其密钥时会返回新的 `signingKey`。创建一次性令牌时会返回其原始 `token`。之后通过受限权限读取这些值时，它们会被遮盖。
+
+### 需要额外权限的字段 \{#additional-permissions}
+
+如果请求返回 `403 auth.forbidden`，请将令牌的权限 (Scopes) 与错误响应中的 `data.requiredScopes` 进行比较。即使令牌具有该操作所需的权限 (Scope)，也请检查以下字段。
+
+- **自定义 UI 和代码。** 在受限权限的 `PATCH /api/sign-in-exp` 请求中省略 `customContent`、`customUiAssets`、`customUiCsp` 和 `customCss`；在受限权限的 `POST /api/organizations`、`PATCH /api/organizations/{id}` 和 `PATCH /api/account-center` 请求中省略 `customCss`。写入这些字段需要 `all`。即使提供有效的空值，例如 `null`、`{}` 或 `''`，仍会返回 `403`。
+- **演示连接器。** 在 `PATCH /api/sign-in-exp` 请求中，`removeUnusedDemoSocialConnector` 查询参数的任何非空值（包括字符串 `false`）都需要 `all`。若要保持连接器不变，请省略该参数。
+- **密码策略。** `POST /api/sign-in-exp/default/check-password` 需要 `read:sign_in_experience`。如果请求正文中包含非空的 `userId`，还需要 `read:users`。
+- **JIT 配置。** 在 `POST /api/one-time-tokens` 请求中，非空的 `context.jitOrganizationIds` 或 `context.jitOrganizationRoles` 数组需要 `all`。
+
+## 检查敏感权限 (Permissions) \{#review-sensitive-permissions}
+
+### 访问用户账户 \{#access-to-user-accounts}
+
+请将以下每种权限 (Scope) 都视为可以模拟用户。仅向可信服务授予这些权限，并在后端授权每个请求。
+
+- `create:users` 可以创建具有已验证电子邮件地址和调用者所选密码的账户。
+- `update:users` 可以更改现有用户的登录标识符或密码。它还可以更改自定义数据，而你的 JWT 脚本可能会在声明中使用这些数据。
+- `create:one_time_tokens` 可以为任何电子邮件地址签发魔法链接。即使禁用了注册，该链接也可以作为现有用户登录，或注册新账户。基于电子邮件域名的 JIT 配置可以授予组织成员资格。
+- 仅凭 `create:subject_tokens` 就可以签发用于模拟的主体令牌。自定义 JWT 脚本会将调用者提供的任意 `context` 作为 `subjectTokenContext` 接收。使用它来设置声明之前，请先验证该值。
+
+:::warning
+`update:users` 还允许调用 `POST /api/users/{userId}/password/verify`。Management API 不会对此操作应用密码尝试频率限制或 Sentinel 锁定机制。调用前，请自行实施针对每个用户的尝试次数限制。
+:::
+
+### 更改认证策略 \{#changes-to-authentication-policies}
+
+| 权限 (Scope) 和操作                                                    | 安全影响                                                                                                                                                                               |
+| ---------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `update:sign_in_experience` 用于 `PATCH /api/sign-in-exp`              | 可以削弱 MFA、Sentinel 锁定机制（`sentinelPolicy`）、CAPTCHA 或密码策略，也可以启用 `socialSignIn.automaticAccountLinking`。                                                           |
+| `update:sign_in_experience` 用于 `PATCH /api/account-center`           | 可以通过将 `fields.personalAccessToken` 设置为 `'Edit'` 来允许用户创建个人访问令牌；通过增大 `maximumAuthenticationAgeInSeconds` 来放宽重新认证要求；或更改 `webauthnRelatedOrigins`。 |
+| `update:organizations` 用于 `PATCH /api/organizations/{id}` 和成员端点 | 可以禁用 `isMfaRequired` 或启用 `isTrustedDeviceAllowed`。成员资格变更也可能影响 MFA 要求，以及对受组织限制的应用的访问。                                                              |
+
+在受限权限的 `PATCH /api/sign-in-exp` 请求中，使用条款、隐私政策、支持网站、未知会话重定向、品牌徽标和网站图标的非空 URL 必须使用 `http:` 或 `https:`。其他协议会返回 `400 guard.invalid_input`。
+
+### 只读应用可见的数据 \{#data-visible-to-read-only-apps}
+
+- 使用 `read:logs` 时，`GET /api/logs` 会排除 `TriggerHook.*` 事件，但 `GET /api/logs/{id}` 接受 Webhook 的 `deliveryId`。任何拥有该权限 (Scope) 和 ID 的人都可以读取该投递记录的事件负载和接收方响应正文。Logto 会排除 `config.headers` 和 `signingKey`。
+- 使用 `read:tenant_settings` 时，应用可以读取 Actions 和自定义 JWT 配置的 `script` 字段。请将机密保存在环境变量中，Logto 会遮盖这些变量的值。切勿在脚本中硬编码机密。
+
+### 出站请求 \{#outbound-requests}
+
+拥有 `update:hooks` 的调用者可以使用 `POST /api/hooks/{id}/test`，向 `config.url` 中指定的 URL 发送 HTTP POST 请求。对于非 2xx 响应，错误会在 `data.responseBody` 中原样包含接收方的响应正文。Logto Cloud 使用服务器端请求伪造 (SSRF) 防护来阻止访问私有目标。在自托管实例中，`SSRF_PROTECTION_DISABLED=true` 或 `SSRF_ALLOWED_ADDRESSES` 中的例外配置可能会将内部响应暴露给调用者。
+
+避免频繁轮询以下端点。读取这些端点可能会触发实时域名状态检查或身份提供商元数据请求。
+
+- `GET /api/domains` 和 `GET /api/domains/{id}`
+- `GET /api/applications/{id}/protected-app-metadata/custom-domains`
+- `GET /api/sso-connectors` 和 `GET /api/sso-connectors/{id}`

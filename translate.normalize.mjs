@@ -1,3 +1,5 @@
+import { load } from 'js-yaml';
+
 /** Keep fenced examples opaque while repairing prose across the whole document. */
 const outsideCodeFences = (content, normalize) => {
   const protectedBlocks = [];
@@ -154,9 +156,64 @@ const normalizeMisplacedInlineCodeLinks = (content) =>
     '`$<identifier>` [$<label>]($<destination>)'
   );
 
+// Models occasionally prepend `/` to same-page anchor links like `](#anchor)` -> `](/#anchor)`.
+const normalizeSamePageAnchorLinks = (content) =>
+  content.replaceAll(/]\(\/#([\w-]+)\)/g, (match, anchor) =>
+    content.includes(`\\{#${anchor}}`) ? `](#${anchor})` : match
+  );
+
+export const frontMatterPattern = /^---[ \t]*\r?\n([\s\S]*?)\n---[ \t]*(?=\r?\n|$)/;
+
+// Docusaurus derives the route from the document ID, even in translated docs.
+export const restoreDocumentId = (source, translation) => {
+  const idPattern = /^id:[ \t]*.*$/m;
+  const sourceId = source.match(frontMatterPattern)?.[0].match(idPattern)?.[0];
+
+  return sourceId
+    ? translation.replace(frontMatterPattern, (header) => header.replace(idPattern, () => sourceId))
+    : translation;
+};
+
+const isYamlBlockScalarIndicator = (value) => /^[|>][+-]?[1-9]?(?:[ \t]+#.*)?$/.test(value);
+
+const isValidYamlScalarLine = (key, value) => {
+  try {
+    const parsed = load(`${key}: ${value}`);
+    return typeof parsed?.[key] === 'string';
+  } catch {
+    return false;
+  }
+};
+
+const formatYamlString = (value) =>
+  /['\u0000-\u001F\u007F]/.test(value) ? JSON.stringify(value) : `'${value}'`;
+
+// Quote translated front matter string values that contain YAML syntax hazards (e.g. `: `, leading backticks, ` #`).
+const normalizeFrontMatter = (content) =>
+  content.replace(frontMatterPattern, (header) =>
+    header.replaceAll(
+      /^([ \t]*)(description|title|sidebar_label|sublist_label|app_type):[ \t]+([^\r\n]+)$/gm,
+      (line, indent, key, value) => {
+        if (isYamlBlockScalarIndicator(value)) {
+          return line;
+        }
+
+        const hasUnquotedComment = !/^['"]/.test(value) && /[ \t]#/.test(value);
+
+        if (!hasUnquotedComment && isValidYamlScalarLine(key, value)) {
+          return line;
+        }
+
+        return `${indent}${key}: ${formatYamlString(value)}`;
+      }
+    )
+  );
+
 const normalizeStructure = (content) =>
-  normalizeMisplacedInlineCodeLinks(
-    normalizeDetailsClosingTags(normalizeMultilineCustomComponents(content))
+  normalizeSamePageAnchorLinks(
+    normalizeMisplacedInlineCodeLinks(
+      normalizeDetailsClosingTags(normalizeMultilineCustomComponents(normalizeFrontMatter(content)))
+    )
   );
 
 export const normalizeTranslatedMdxAfterAutofix = (content) =>

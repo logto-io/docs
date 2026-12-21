@@ -1,0 +1,228 @@
+---
+slug: /secret-vault/retrieve-provider-tokens-from-backend
+title: Récupérer les jetons de fournisseur depuis un backend
+description: Permettez à un processus en arrière-plan de récupérer le jeton d’accès du fournisseur social enregistré d’un utilisateur depuis Secret Vault à l’aide de la Management API de Logto.
+---
+
+import Availability from '@components/Availability';
+
+<Availability cloud="comingSoon" oss="comingSoon" />
+
+Votre application peut avoir besoin d’appeler des API tierces au nom d’un utilisateur, même lorsque celui-ci est déconnecté de Logto. Par exemple, un tableau de bord de développeur peut synchroniser des dépôts GitHub chaque nuit, ou un agent IA peut terminer une tâche plusieurs heures après le départ de l’utilisateur.
+
+Avec le Secret Vault de Logto, votre backend peut utiliser ses propres identifiants machine à machine (M2M) pour récupérer le jeton d’accès du fournisseur enregistré d’un utilisateur via la Management API. Logto gère automatiquement le renouvellement du jeton lorsque cela est possible.
+
+La récupération depuis le backend prend en charge les connecteurs sociaux avec stockage des jetons. Pour les utilisateurs connectés, l’[Account API prend en charge les connexions sociales et SSO d’entreprise](/secret-vault/federated-token-set#token-retrieval).
+
+## Configurer l’accès aux jetons du fournisseur \{#set-up-provider-token-access}
+
+### Configurer un connecteur social \{#configure-a-social-connector}
+
+1. Dans <CloudLink to="/connectors/social">Console > Connecteurs > Connecteurs sociaux</CloudLink>, choisissez un [connecteur social qui prend en charge le stockage des jetons](/secret-vault/federated-token-set#social-connectors).
+2. Suivez le guide de configuration du connecteur pour demander les portées ou les permissions dont votre backend a besoin pour appeler l’API du fournisseur. Si le fournisseur prend en charge les jetons de rafraîchissement, configurez-le pour qu’il en émette un afin que Logto puisse renouveler l’accès après la déconnexion de l’utilisateur.
+3. Activez **Stocker les jetons pour un accès persistant à l’API** et enregistrez vos modifications.
+
+Demandez à l’utilisateur de se connecter via le connecteur ou de [lier son compte](/end-user-flows/account-settings/by-account-api#link-a-new-social-connection). S’il l’a lié avant l’activation du stockage des jetons, demandez-lui de [s’authentifier à nouveau](/secret-vault/federated-token-set#reauthentication-and-token-renewal). Vous pouvez [vérifier l’état de stockage du jeton](/secret-vault/federated-token-set#checking-token-storage-status) dans la Console.
+
+### Autoriser votre backend dans Logto \{#authorize-your-backend-in-logto}
+
+1. Dans <CloudLink to="/applications">Console > Applications</CloudLink>, [créez une application machine à machine](/integrate-logto/interact-with-management-api/#create-an-m2m-app) pour votre processus ou ouvrez une application M2M existante que vous possédez dans ce tenant.
+2. Sous **Rôles (Roles)**, attribuez un rôle avec la permission `all` sur la Management API de Logto. Le processus demande cette portée lorsqu’il s’authentifie auprès de Logto.
+3. Sous **Accès aux jetons du fournisseur**, activez l’accès au connecteur social que vous avez configuré et confirmez. Copiez l’**ID du connecteur** affiché sous son nom. Le processus utilise cet ID pour demander les jetons stockés via ce connecteur spécifique.
+
+:::caution
+La permission `all` permet également à une application M2M de s’accorder elle-même l’accès à n’importe quel connecteur. Attribuez-la uniquement à un backend de confiance.
+
+Nous travaillons sur des permissions plus granulaires pour séparer la récupération des jetons de fournisseur de la gestion de l’accès aux connecteurs.
+:::
+
+### Identifier l’utilisateur et le compte lié \{#identify-the-user-and-linked-account}
+
+L’autorisation du connecteur couvre **tout utilisateur lié via ce connecteur** et disposant d’un jeton stocké. Avant de mettre une tâche en file d’attente, vérifiez que l’utilisateur connecté peut effectuer l’action demandée. Enregistrez ces ID avec la tâche à partir de données fiables côté serveur.
+
+| Valeur                   | Où l’obtenir                                                                                                                                                                                                                      |
+| ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| ID utilisateur Logto     | L’ID de l’utilisateur connecté dans Logto.                                                                                                                                                                                        |
+| ID du connecteur         | L’ID affiché sous **Accès aux jetons du fournisseur** pour votre application M2M.                                                                                                                                                 |
+| ID du compte fournisseur | Le champ `identity.userId` renvoyé par `GET /api/users/{userId}/identities/{target}`, où `target` est le [nom du fournisseur d’identité (IdP)](/connectors/connector-data-structure#target-identity-provider-name) du connecteur. |
+
+Le processus utilise l’ID utilisateur Logto et l’ID du connecteur pour récupérer le jeton. Avant d’appeler l’API du fournisseur, comparez `identity_id` renvoyé à l’ID du compte fournisseur enregistré. S’ils diffèrent, l’utilisateur a peut-être lié un autre compte. Arrêtez la tâche pour éviter d’agir sur le mauvais compte.
+
+## Exemple : récupérer le jeton et appeler GitHub \{#retrieve-the-token-and-call-github}
+
+Pour synchroniser chaque nuit les dépôts d’un tableau de bord de développeur, le processus utilise deux jetons. Son **jeton de la Management API** lui permet de demander à Logto le jeton enregistré de l’utilisateur. Le **jeton d’accès GitHub** lui permet de lister les dépôts au nom de l’utilisateur.
+
+```mermaid
+sequenceDiagram
+    participant Worker as Votre backend
+    participant Logto
+    participant GitHub
+    Worker->>Logto: S’authentifier avec des identifiants M2M
+    Logto-->>Worker: Jeton de la Management API
+    Worker->>Logto: Demander un jeton pour l’utilisateur et le connecteur
+    opt Le jeton stocké a expiré et un jeton de rafraîchissement est disponible
+        Logto->>GitHub: Renouveler le jeton d’accès de l’utilisateur
+        GitHub-->>Logto: Nouvel ensemble de jetons
+    end
+    Logto-->>Worker: Jeton d’accès GitHub et ID du compte
+    Worker->>GitHub: Lister les dépôts avec le jeton GitHub
+    GitHub-->>Worker: Dépôts accessibles
+```
+
+### Configurer votre GitHub App \{#configure-your-github-app}
+
+Suivez le [guide de configuration de GitHub App](/integrations/github-app#get-started) pour connecter votre GitHub App à Logto. Utilisez ces paramètres pour lister les dépôts.
+
+| Emplacement             | Paramètre                                               | Configuration                                                                                                                               |
+| ----------------------- | ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| GitHub App              | Permissions des dépôts                                  | **Métadonnées** avec un accès **en lecture seule** suffisent pour lister les dépôts.                                                        |
+| GitHub App              | Installation                                            | Installez l’application sur le compte ou l’organisation qui possède les dépôts, puis sélectionnez les dépôts à inclure.                     |
+| GitHub App              | **Expiration des jetons d’autorisation utilisateur**    | Laissez cette option activée afin que GitHub émette un jeton de rafraîchissement que Logto pourra utiliser à l’expiration du jeton d’accès. |
+| Connecteur social Logto | **Portée (Scope)**                                      | Laissez ce champ vide. Définissez les permissions des dépôts dans les paramètres de GitHub App.                                             |
+| Connecteur social Logto | **Stocker les jetons pour un accès persistant à l’API** | Activez cette option afin que Logto puisse stocker les jetons de l’utilisateur dans Secret Vault.                                           |
+
+Demandez à l’utilisateur de se connecter avec GitHub ou de [lier son compte GitHub](/integrations/github-app#link-or-unlink-a-github-account). Assurez-vous que votre [application M2M a accès à ce connecteur](#authorize-your-backend-in-logto).
+
+Lorsque vous [recherchez le compte lié](#identify-the-user-and-linked-account), utilisez `github` comme `target` du connecteur. Enregistrez le `identity.userId` renvoyé avec la tâche.
+
+Exécutez les trois extraits JavaScript dans l’ordre, dans un seul module Node.js (`.mjs`). Les extraits lisent la configuration du processus et les valeurs enregistrées de la tâche à partir de variables d’environnement.
+
+### Étape 1 : obtenir un jeton de la Management API \{#get-a-management-api-token}
+
+Utilisez l’ID et le secret de votre application M2M Logto pour `APP_ID` et `APP_SECRET`. Demandez la portée `all` avec le [flux d’octroi des identifiants client](/quick-starts/m2m#request-an-access-token).
+
+Pour Logto Cloud, définissez `LOGTO_ENDPOINT` sur `https://<tenant-id>.logto.app` et `MANAGEMENT_API_RESOURCE` sur `https://<tenant-id>.logto.app/api`. Pour Logto auto-hébergé, utilisez le point de terminaison de votre déploiement et l’[identifiant de la Management API](/integrate-logto/interact-with-management-api/#what-is-logto-management-api).
+
+```js
+const { LOGTO_ENDPOINT, MANAGEMENT_API_RESOURCE, APP_ID, APP_SECRET } = process.env;
+const credentials = Buffer.from(`${APP_ID}:${APP_SECRET}`).toString('base64');
+
+const response = await fetch(`${LOGTO_ENDPOINT}/oidc/token`, {
+  method: 'POST',
+  headers: { Authorization: `Basic ${credentials}` },
+  body: new URLSearchParams({
+    grant_type: 'client_credentials',
+    resource: MANAGEMENT_API_RESOURCE,
+    scope: 'all',
+  }),
+});
+
+if (!response.ok) {
+  throw new Error(`Échec de l’authentification du processus (HTTP ${response.status})`);
+}
+const { access_token: managementToken } = await response.json();
+```
+
+### Étape 2 : récupérer le jeton d’accès GitHub de l’utilisateur \{#retrieve-the-users-github-access-token}
+
+Définissez `LOGTO_USER_ID` et `CONNECTOR_ID` sur l’ID utilisateur Logto et l’ID du connecteur enregistrés avec la tâche. Définissez `EXPECTED_GITHUB_USER_ID` sur l’ID du compte GitHub enregistré.
+
+Envoyez le jeton de la Management API à `GET /api/users/{userId}/social-connectors/{connectorId}/access-token`. Logto vérifie l’autorisation pour ce connecteur. Si le jeton d’accès stocké a expiré et qu’un jeton de rafraîchissement est disponible, Logto tente de le renouveler. Le jeton de rafraîchissement reste dans Secret Vault.
+
+```js
+const { LOGTO_USER_ID, CONNECTOR_ID, EXPECTED_GITHUB_USER_ID } = process.env;
+const tokenResponse = await fetch(
+  `${LOGTO_ENDPOINT}/api/users/${LOGTO_USER_ID}/social-connectors/${CONNECTOR_ID}/access-token`,
+  { headers: { Authorization: `Bearer ${managementToken}` } }
+);
+
+if (!tokenResponse.ok) {
+  const { code } = await tokenResponse.json();
+  const retryAfter = tokenResponse.headers.get('Retry-After');
+  const hint = retryAfter ? ` Réessayez après ${retryAfter} secondes.` : '';
+  throw new Error(
+    `Échec de la récupération du jeton (HTTP ${tokenResponse.status}, ${code}).${hint}`
+  );
+}
+const { access_token: githubToken, identity_id: githubUserId } = await tokenResponse.json();
+```
+
+Une réponse réussie inclut le jeton d’accès GitHub et l’ID du compte GitHub auquel il appartient.
+
+```json
+{
+  "access_token": "<github-access-token>",
+  "identity_id": "12345678"
+}
+```
+
+### Étape 3 : lister les dépôts GitHub de l’utilisateur \{#list-the-users-github-repositories}
+
+Vérifiez que le jeton appartient au compte GitHub attendu, puis appelez le point de terminaison `GET /user/repos` de GitHub.
+
+```js
+if (!githubUserId || githubUserId !== EXPECTED_GITHUB_USER_ID) {
+  throw new Error('Le compte GitHub lié a changé. Arrêtez cette tâche.');
+}
+
+const reposResponse = await fetch('https://api.github.com/user/repos', {
+  headers: { Authorization: `Bearer ${githubToken}` },
+});
+if (!reposResponse.ok) {
+  throw new Error(`Échec de la requête GitHub (HTTP ${reposResponse.status})`);
+}
+const repositories = await reposResponse.json();
+console.log(repositories.map((repo) => repo.full_name));
+```
+
+Cela affiche la première page des dépôts auxquels l’utilisateur et la GitHub App peuvent accéder.
+
+<details>
+<summary>Exécuter l’exemple complet dans Bash</summary>
+
+Utilisez `curl` 7.84 ou une version ultérieure et `jq`, avec les mêmes variables d’environnement que dans l’exemple JavaScript.
+
+```bash
+set -euo pipefail
+
+# Authentifier le processus auprès de Logto.
+basic_auth=$(printf '%s' "${APP_ID}:${APP_SECRET}" | base64 | tr -d '\n')
+management_token=$(
+  curl --fail --silent --show-error "${LOGTO_ENDPOINT}/oidc/token" \
+    --header @- \
+    --data-urlencode 'grant_type=client_credentials' \
+    --data-urlencode "resource=${MANAGEMENT_API_RESOURCE}" \
+    --data-urlencode 'scope=all' <<< "Authorization: Basic ${basic_auth}" | jq -er '.access_token'
+)
+
+# Récupérer le jeton du fournisseur de l’utilisateur depuis Secret Vault.
+if ! provider_response=$(
+  curl --fail-with-body --silent --show-error \
+    "${LOGTO_ENDPOINT}/api/users/${LOGTO_USER_ID}/social-connectors/${CONNECTOR_ID}/access-token" \
+    --write-out '%{onerror}%{stderr}HTTP %{response_code} (Retry-After: %header{retry-after})\n' \
+    --header @- <<< "Authorization: Bearer ${management_token}"
+); then
+  jq -r '.code // empty' <<< "${provider_response}" >&2
+  exit 1
+fi
+
+# L’utilisateur a peut-être lié un autre compte GitHub depuis la mise en file d’attente de la tâche.
+provider_user_id=$(jq -er '.identity_id' <<< "${provider_response}")
+if [[ "${provider_user_id}" != "${EXPECTED_GITHUB_USER_ID}" ]]; then
+  echo 'Le compte GitHub lié a changé. Arrêtez cette tâche.' >&2
+  exit 1
+fi
+
+github_token=$(jq -er '.access_token' <<< "${provider_response}")
+curl --fail --silent --show-error 'https://api.github.com/user/repos' \
+  --header @- <<< "Authorization: Bearer ${github_token}" | jq -r '.[].full_name'
+```
+
+</details>
+
+## Gérer les erreurs de récupération du jeton \{#handle-token-retrieval-errors}
+
+Si la récupération échoue, utilisez le statut HTTP et le code d’erreur Logto pour décider de la marche à suivre pour le processus.
+
+| Statut HTTP | Marche à suivre                                                                                                                                                                                                                                                                                                                                                                     |
+| ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `401`       | Pour `secrets.third_party_token_set.access_token_expired`, suspendez la tâche et réessayez la récupération après que l’utilisateur a [renouvelé l’autorisation du fournisseur dans votre application](/secret-vault/federated-token-set#reauthentication-and-token-renewal). Pour un jeton de la Management API invalide, obtenez-en un nouveau avec les identifiants du processus. |
+| `403`       | Arrêtez la tâche. Vérifiez la portée de l’application, l’autorisation du connecteur et si l’utilisateur est suspendu.                                                                                                                                                                                                                                                               |
+| `404`       | Arrêtez la tâche. Vérifiez si l’utilisateur, l’identité liée et le jeton stocké existent toujours.                                                                                                                                                                                                                                                                                  |
+| `429`       | Attendez au moins le nombre de secondes indiqué dans l’en-tête `Retry-After` avant de réessayer.                                                                                                                                                                                                                                                                                    |
+
+## Révoquer l’accès \{#revoke-access}
+
+Dans **Applications > votre application M2M > Accès aux jetons du fournisseur**, désactivez le connecteur et confirmez. Logto vérifie l’autorisation à chaque récupération. Tant que l’autorisation est désactivée, la récupération échoue, même si un jeton de la Management API existe déjà. Les jetons d’accès que le processus a déjà récupérés peuvent rester valides jusqu’à leur expiration ou jusqu’à leur révocation par le fournisseur.
+
+Si le secret du processus a été exposé, faites-le tourner et supprimez le secret compromis. Un jeton de la Management API déjà émis avec `all` peut gérer les autorisations jusqu’à son expiration. Examinez les modifications apportées aux identifiants de l’application, aux attributions de rôles M2M et aux autorisations des jetons de fournisseur pendant la période d’exposition, car elles peuvent persister après l’expiration du jeton.
