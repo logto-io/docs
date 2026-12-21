@@ -4,40 +4,42 @@ sidebar_label: CAPTCHA
 sidebar_position: 2
 ---
 
-# CAPTCHA ボット保護
+# CAPTCHA によるボット対策
 
-CAPTCHA ボット保護は、ユーザーフローにおいてユーザーが人間であることを確認し、ボットによる攻撃を大幅に減少させることでセキュリティを強化します。Logto は Google reCAPTCHA Enterprise や Cloudflare Turnstile などの主要プロバイダーをサポートしています。
+CAPTCHA によるボット対策は、ユーザーが人間であることを確認してユーザーフローを保護し、ボット攻撃を大幅に減らします。Logto は、Google reCAPTCHA Enterprise、Cloudflare Turnstile、Cap、GeeTest、Friendly Captcha などの主要なプロバイダーをサポートしています。
 
 :::note
-CAPTCHA は、識別子、パスワード、認証コード、登録、パスワードリカバリーの各アクションに適用されます。[マジックリンク](/end-user-flows/one-time-token) や [パスキーサインイン](/end-user-flows/sign-up-and-sign-in/passkey-sign-in) には適用されません。そのため、マジックリンクやパスキーでサインインを完了したユーザーは追加の CAPTCHA チャレンジを解く必要はありません。
+CAPTCHA は現在、テナント全体で有効 / 無効を切り替える設定として構成されています。フローやアクションごとの範囲設定はありません。サインイン、登録、パスワード回復のフォームで、インタラクションが開始または再初期化されるたびに実行されます（たとえば、パスワードの送信、ユーザー名登録の開始、フォームからの認証コード送信など）。認証コードの入力や、認証コード画面での **再送信** のクリックでは、現在のインタラクションが再利用され、新しいチャレンジは実行されません。
+
+CAPTCHA は、ソーシャルサインイン、エンタープライズシングルサインオン (SSO)、[マジックリンク](/end-user-flows/one-time-token)、[パスキーサインイン](/end-user-flows/sign-up-and-sign-in/passkey-sign-in)には適用されません。
 :::
 
 :::note
-[Bring your UI](/customization/bring-your-ui/) を利用している場合、組み込みの CAPTCHA 連携はカスタムフロントエンドでは動作しません。カスタム UI で CAPTCHA プロバイダーのスクリプトを読み込み、チャレンジを実行し、`PUT /api/experience` の `captchaToken` としてトークンを送信する必要があります。
+[Bring your UI](/customization/bring-your-ui/) を使用する場合、組み込みの CAPTCHA 連携はカスタムフロントエンドでは実行されません。カスタム UI で CAPTCHA プロバイダーのスクリプトを読み込み、チャレンジを実行し、トークンを `PUT /api/experience` の `captchaToken` として送信する必要があります。
 :::
 
-## CAPTCHA ボット保護の有効化 {#enabling-captcha-bot-protection}
+## CAPTCHA によるボット対策を有効にする \{#enabling-captcha-bot-protection}
 
-ユーザーフロー（識別子サインイン、パスワードサインイン、登録、パスワードリカバリー）で CAPTCHA を有効化するには、以下の手順に従ってください：
+次の手順に従って、ユーザーフロー（識別子によるサインイン、パスワードによるサインイン、登録、パスワード回復）で CAPTCHA を有効にします。
 
-1. **設定画面に移動**：**Console > Security > Bot protection** へ移動します。
+1. **設定に移動**：**Console > Security > Bot protection** に移動します。
 2. **プロバイダーを選択**：希望する CAPTCHA プロバイダー（例：Google reCAPTCHA Enterprise または Cloudflare Turnstile）を選択します。
-3. **設定**：ページ左側の指示に従い、選択した CAPTCHA プロバイダーを設定します。
-4. **保存**：**Save and done** をクリックして設定を適用します。
-5. **（オプション）CAPTCHA の有効化**：プロバイダーが設定されると、セキュリティページで CAPTCHA が自動的に有効になります。必要に応じて手動で設定を確認または調整できます。
+3. **構成**：選択した CAPTCHA プロバイダーを構成するには、ページ左側の手順に従います。
+4. **保存**：**保存して完了** をクリックして設定を適用します。
+5. **（任意） CAPTCHA を有効にする**：プロバイダーを構成すると、セキュリティページで CAPTCHA が自動的に有効になります。必要に応じて、設定を手動で確認または調整することもできます。
 
-## CAPTCHA 連携のプレビュー {#previewing-captcha-integration}
+## CAPTCHA 連携をプレビューする \{#previewing-captcha-integration}
 
-CAPTCHA 連携をプレビュー・テストする方法は 2 つあります：
+CAPTCHA 連携をプレビューしてテストする方法は 2 つあります。
 
-1. **アプリケーションを利用**：アプリケーションのサインイン、登録、またはパスワードリカバリーページにアクセスし、各ユーザーアクションを試します。
-2. **デモアプリ**：**Get started** から提供されているデモアプリケーションを利用して CAPTCHA 機能をテストします。
+1. **アプリケーションを使用**：アプリケーションのサインイン、登録、またはパスワード回復ページに移動し、それぞれのユーザー操作を試します。
+2. **デモアプリ**：**始める** に移動し、提供されているデモアプリケーションを使用して CAPTCHA の機能をテストします。
 
-どちらの方法でも、CAPTCHA チャレンジが期待通りに表示されることを確認してください。
+どちらの方法でも、CAPTCHA チャレンジが期待どおりに表示されることを確認してください。
 
-## サポートされているプロバイダー {#supported-providers}
+## サポートされているプロバイダー \{#supported-providers}
 
-現在サポートしているプロバイダーは以下の通りです：
+現在、次のプロバイダーをサポートしています。
 
 - **Google reCAPTCHA Enterprise**
 - **Cloudflare Turnstile**

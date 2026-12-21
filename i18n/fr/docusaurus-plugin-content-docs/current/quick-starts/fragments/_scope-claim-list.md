@@ -1,87 +1,87 @@
-Voici la liste des portées prises en charge et les revendications correspondantes :
+Voici la liste des portées (Scopes) prises en charge et des revendications (Claims) correspondantes :
 
 ### Portées OIDC standard {#standard-oidc-scopes}
 
 **`openid`** (par défaut)
 
-| Nom de la revendication | Type     | Description                           |
-| ----------------------- | -------- | ------------------------------------- |
-| sub                     | `string` | L'identifiant unique de l'utilisateur |
+| Nom de revendication (Claim) | Type     | Description                           |
+| ---------------------------- | -------- | ------------------------------------- |
+| sub                          | `string` | L’identifiant unique de l’utilisateur |
 
 **`profile`** (par défaut)
 
-| Nom de la revendication | Type     | Description                                                                                                                                                                                                                                                                                                                                                                                                        |
-| ----------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| name                    | `string` | Le nom complet de l'utilisateur                                                                                                                                                                                                                                                                                                                                                                                    |
-| username                | `string` | Le nom d'utilisateur de l'utilisateur                                                                                                                                                                                                                                                                                                                                                                              |
-| picture                 | `string` | URL de la photo de profil de l'utilisateur final. Cette URL DOIT référencer un fichier image (par exemple, un fichier PNG, JPEG ou GIF), plutôt qu'une page Web contenant une image. Notez que cette URL DOIT référencer spécifiquement une photo de profil de l'utilisateur final adaptée à l'affichage lors de la description de l'utilisateur final, et non une photo quelconque prise par l'utilisateur final. |
-| created_at              | `number` | Date de création de l'utilisateur final. Le temps est représenté par le nombre de millisecondes écoulées depuis l'époque Unix (1970-01-01T00:00:00Z).                                                                                                                                                                                                                                                              |
-| updated_at              | `number` | Date de la dernière mise à jour des informations de l'utilisateur final. Le temps est représenté par le nombre de millisecondes écoulées depuis l'époque Unix (1970-01-01T00:00:00Z).                                                                                                                                                                                                                              |
+| Nom de revendication (Claim) | Type     | Description                                                                                                                                                                                                                                                                                                                                                                                      |
+| ---------------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| name                         | `string` | Le nom complet de l’utilisateur                                                                                                                                                                                                                                                                                                                                                                  |
+| username                     | `string` | Le nom d’utilisateur                                                                                                                                                                                                                                                                                                                                                                             |
+| picture                      | `string` | URL de la photo de profil de l’utilisateur final. Cette URL DOIT pointer vers un fichier image (par exemple, un fichier image PNG, JPEG ou GIF), et non vers une page Web contenant une image. Notez que cette URL DEVRAIT pointer spécifiquement vers une photo de profil de l’utilisateur final adaptée à sa présentation, plutôt que vers une photo quelconque prise par l’utilisateur final. |
+| created_at                   | `number` | Date de création de l’utilisateur final. Elle est représentée par le nombre de millisecondes écoulées depuis l’époque Unix (1970-01-01T00:00:00Z).                                                                                                                                                                                                                                               |
+| updated_at                   | `number` | Date de dernière mise à jour des informations de l’utilisateur final, sous forme d’horodatage Unix. Consultez la note ci-dessous pour connaître l’unité.                                                                                                                                                                                                                                         |
 
-D'autres [revendications standard](https://openid.net/specs/openid-connect-core-1_0.html#StandardClaims) telles que `family_name`, `given_name`, `middle_name`, `nickname`, `preferred_username`, `profile`, `website`, `gender`, `birthdate`, `zoneinfo` et `locale` seront également incluses dans la portée `profile` sans avoir besoin de demander l'endpoint userinfo. Une différence par rapport aux revendications ci-dessus est que ces revendications ne seront retournées que si leurs valeurs ne sont pas vides, tandis que les revendications ci-dessus retourneront `null` si les valeurs sont vides.
+D’autres [revendications standard (Claims)](https://openid.net/specs/openid-connect-core-1_0.html#StandardClaims) comprennent `family_name`, `given_name`, `middle_name`, `nickname`, `preferred_username`, `profile`, `website`, `gender`, `birthdate`, `zoneinfo` et `locale`. Elles seront également incluses dans la portée (Scope) `profile`, sans qu’il soit nécessaire de demander le point de terminaison userinfo. Contrairement aux revendications (Claims) ci-dessus, elles ne seront renvoyées que si leur valeur n’est pas vide, tandis que les revendications (Claims) ci-dessus renverront `null` si leur valeur est vide.
 
 :::note
-Contrairement aux revendications standard, les revendications `created_at` et `updated_at` utilisent les millisecondes au lieu des secondes.
+Lorsque l’option **Return `updated_at` in seconds** est activée dans <CloudLink to="/tenant-settings/oidc-configs">Console > Paramètres du tenant > Configurations OIDC</CloudLink> > **Conformité OIDC**, Logto renvoie `updated_at` en secondes depuis l’époque Unix, comme l’exige OpenID Connect. Sinon, Logto renvoie `updated_at` en millisecondes. La revendication (Claim) personnalisée `created_at` de Logto est toujours exprimée en millisecondes.
 :::
 
 **`email`**
 
-| Nom de la revendication | Type      | Description                        |
-| ----------------------- | --------- | ---------------------------------- |
-| email                   | `string`  | L'adresse e-mail de l'utilisateur  |
-| email_verified          | `boolean` | Si l'adresse e-mail a été vérifiée |
+| Nom de revendication (Claim) | Type      | Description                                |
+| ---------------------------- | --------- | ------------------------------------------ |
+| email                        | `string`  | Adresse e-mail de l’utilisateur            |
+| email_verified               | `boolean` | Indique si l’adresse e-mail a été vérifiée |
 
 **`phone`**
 
-| Nom de la revendication | Type      | Description                             |
-| ----------------------- | --------- | --------------------------------------- |
-| phone_number            | `string`  | Le numéro de téléphone de l'utilisateur |
-| phone_number_verified   | `boolean` | Si le numéro de téléphone a été vérifié |
+| Nom de revendication (Claim) | Type      | Description                                     |
+| ---------------------------- | --------- | ----------------------------------------------- |
+| phone_number                 | `string`  | Numéro de téléphone de l’utilisateur            |
+| phone_number_verified        | `boolean` | Indique si le numéro de téléphone a été vérifié |
 
 **`address`**
 
-Veuillez vous référer à la [spécification OpenID Connect Core 1.0](https://openid.net/specs/openid-connect-core-1_0.html#AddressClaim) pour les détails de la revendication d'adresse.
+Consultez [OpenID Connect Core 1.0](https://openid.net/specs/openid-connect-core-1_0.html#AddressClaim) pour en savoir plus sur la revendication (Claim) d’adresse.
 
 :::info
-Les portées marquées **(par défaut)** sont toujours demandées par le SDK Logto. Les revendications sous les portées OIDC standard sont toujours incluses dans le jeton d’identifiant lorsque la portée correspondante est demandée — elles ne peuvent pas être désactivées.
+Les portées (Scopes) marquées **(par défaut)** sont toujours demandées par le SDK Logto. Les revendications (Claims) des portées OIDC standard sont toujours incluses dans le jeton d’identifiant (ID token) lorsque la portée correspondante est demandée : elles ne peuvent pas être désactivées.
 :::
 
 ### Portées étendues {#extended-scopes}
 
-Les portées suivantes sont étendues par Logto et retourneront des revendications via l’[endpoint userinfo](https://openid.net/specs/openid-connect-core-1_0.html#UserInfo). Ces revendications peuvent également être configurées pour être incluses directement dans le jeton d’identifiant via <CloudLink to="/customize-jwt">Console > JWT personnalisé</CloudLink>. Voir [Jeton d’identifiant personnalisé](/developers/custom-id-token) pour plus de détails.
+Les portées (Scopes) suivantes sont étendues par Logto et renvoient des revendications (Claims) via le [point de terminaison userinfo](https://openid.net/specs/openid-connect-core-1_0.html#UserInfo). Vous pouvez également configurer l’inclusion directe de ces revendications (Claims) dans le jeton d’identifiant (ID token) à l’aide de <CloudLink to="/customize-jwt">Console > JWT personnalisé</CloudLink>. Consultez [Jeton d’identifiant (ID token) personnalisé](/developers/custom-id-token) pour en savoir plus.
 
 **`custom_data`**
 
-| Nom de la revendication | Type     | Description                                 | Inclus dans le jeton d’identifiant par défaut |
-| ----------------------- | -------- | ------------------------------------------- | --------------------------------------------- |
-| custom_data             | `object` | Les données personnalisées de l'utilisateur |                                               |
+| Nom de revendication (Claim) | Type     | Description                                 | Inclus dans le jeton d’identifiant (ID token) par défaut |
+| ---------------------------- | -------- | ------------------------------------------- | -------------------------------------------------------- |
+| custom_data                  | `object` | Les données personnalisées de l’utilisateur |                                                          |
 
 **`identities`**
 
-| Nom de la revendication | Type     | Description                              | Inclus dans le jeton d’identifiant par défaut |
-| ----------------------- | -------- | ---------------------------------------- | --------------------------------------------- |
-| identities              | `object` | Les identités liées de l'utilisateur     |                                               |
-| sso_identities          | `array`  | Les identités SSO liées de l'utilisateur |                                               |
+| Nom de revendication (Claim) | Type     | Description                                 | Inclus dans le jeton d’identifiant (ID token) par défaut |
+| ---------------------------- | -------- | ------------------------------------------- | -------------------------------------------------------- |
+| identities                   | `object` | Les identités associées à l’utilisateur     |                                                          |
+| sso_identities               | `array`  | Les identités SSO associées à l’utilisateur |                                                          |
 
 **`roles`**
 
-| Nom de la revendication | Type       | Description                | Inclus dans le jeton d’identifiant par défaut |
-| ----------------------- | ---------- | -------------------------- | --------------------------------------------- |
-| roles                   | `string[]` | Les rôles de l'utilisateur | ✅                                            |
+| Nom de revendication (Claim) | Type       | Description                | Inclus dans le jeton d’identifiant (ID token) par défaut |
+| ---------------------------- | ---------- | -------------------------- | -------------------------------------------------------- |
+| roles                        | `string[]` | Les rôles de l’utilisateur | ✅                                                       |
 
 **`urn:logto:scope:organizations`**
 
-| Nom de la revendication | Type       | Description                                                       | Inclus dans le jeton d’identifiant par défaut |
-| ----------------------- | ---------- | ----------------------------------------------------------------- | --------------------------------------------- |
-| organizations           | `string[]` | Les identifiants d’organisation auxquels l'utilisateur appartient | ✅                                            |
-| organization_data       | `object[]` | Les données d’organisation auxquelles l'utilisateur appartient    |                                               |
+| Nom de revendication (Claim) | Type       | Description                                         | Inclus dans le jeton d’identifiant (ID token) par défaut |
+| ---------------------------- | ---------- | --------------------------------------------------- | -------------------------------------------------------- |
+| organizations                | `string[]` | Les identifiants des organisations de l’utilisateur | ✅                                                       |
+| organization_data            | `object[]` | Les données des organisations de l’utilisateur      |                                                          |
 
 :::note
-Ces revendications d’organisation peuvent également être récupérées via l’endpoint userinfo lors de l’utilisation d’un [jeton opaque](/concepts/opaque-token). Cependant, les jetons opaques ne peuvent pas être utilisés comme jetons d’organisation pour accéder à des ressources spécifiques à une organisation. Voir [Jeton opaque et organisations](/concepts/opaque-token#opaque-token-and-organizations) pour plus de détails.
+Ces revendications (Claims) d’organisation peuvent également être récupérées via le point de terminaison userinfo avec un [jeton opaque (Opaque token)](/concepts/opaque-token). Toutefois, les jetons opaques (Opaque tokens) ne peuvent pas être utilisés comme jetons d’organisation pour accéder aux ressources propres à une organisation. Consultez [Jeton opaque (Opaque token) et organisations](/concepts/opaque-token#opaque-token-and-organizations) pour en savoir plus.
 :::
 
 **`urn:logto:scope:organization_roles`**
 
-| Nom de la revendication | Type       | Description                                                                                          | Inclus dans le jeton d’identifiant par défaut |
-| ----------------------- | ---------- | ---------------------------------------------------------------------------------------------------- | --------------------------------------------- |
-| organization_roles      | `string[]` | Les rôles d’organisation auxquels l'utilisateur appartient au format `<organization_id>:<role_name>` | ✅                                            |
+| Nom de revendication (Claim) | Type       | Description                                                                          | Inclus dans le jeton d’identifiant (ID token) par défaut |
+| ---------------------------- | ---------- | ------------------------------------------------------------------------------------ | -------------------------------------------------------- |
+| organization_roles           | `string[]` | Les rôles d’organisation de l’utilisateur, au format `<organization_id>:<role_name>` | ✅                                                       |

@@ -1,87 +1,87 @@
-以下是支援的權限範圍 (Scopes) 及對應的宣告 (Claims) 清單：
+以下是支援的權限範圍 (Scope) 清單及對應的宣告 (Claim)：
 
-### 標準 OIDC 權限範圍 (Scopes) {#standard-oidc-scopes}
+### 標準 OIDC 權限範圍 (Scope) {#standard-oidc-scopes}
 
 **`openid`**（預設）
 
-| Claim name | Type     | Description                                            |
-| ---------- | -------- | ------------------------------------------------------ |
-| sub        | `string` | 使用者的唯一識別符 (The unique identifier of the user) |
+| 宣告 (Claim) 名稱 | 類型     | 說明               |
+| ----------------- | -------- | ------------------ |
+| sub               | `string` | 使用者的唯一識別碼 |
 
 **`profile`**（預設）
 
-| Claim name | Type     | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| ---------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| name       | `string` | 使用者全名 (The full name of the user)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| username   | `string` | 使用者名稱 (The username of the user)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| picture    | `string` | 終端使用者大頭貼的 URL。此 URL 必須指向圖片檔案（如 PNG、JPEG 或 GIF），而非包含圖片的網頁。請注意，此 URL 應明確指向適合描述終端使用者的個人照片，而非任意由終端使用者拍攝的照片。(URL of the End-User's profile picture. This URL MUST refer to an image file (for example, a PNG, JPEG, or GIF image file), rather than to a Web page containing an image. Note that this URL SHOULD specifically reference a profile photo of the End-User suitable for displaying when describing the End-User, rather than an arbitrary photo taken by the End-User.) |
-| created_at | `number` | 終端使用者建立時間。以自 Unix epoch（1970-01-01T00:00:00Z）以來的毫秒數表示。(Time the End-User was created. The time is represented as the number of milliseconds since the Unix epoch (1970-01-01T00:00:00Z).)                                                                                                                                                                                                                                                                                                                                            |
-| updated_at | `number` | 終端使用者資訊最後更新時間。以自 Unix epoch（1970-01-01T00:00:00Z）以來的毫秒數表示。(Time the End-User's information was last updated. The time is represented as the number of milliseconds since the Unix epoch (1970-01-01T00:00:00Z).)                                                                                                                                                                                                                                                                                                                 |
+| 宣告 (Claim) 名稱 | 類型     | 說明                                                                                                                                                                                                           |
+| ----------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| name              | `string` | 使用者的全名                                                                                                                                                                                                   |
+| username          | `string` | 使用者名稱                                                                                                                                                                                                     |
+| picture           | `string` | 終端使用者個人資料圖片的 URL。此 URL 必須指向圖片檔案（例如 PNG、JPEG 或 GIF 圖片檔案），而非包含圖片的網頁。請注意，此 URL 應特別指向適合在描述終端使用者時顯示的個人資料照片，而非終端使用者拍攝的任意照片。 |
+| created_at        | `number` | 建立終端使用者的時間。此時間以自 Unix 紀元（1970-01-01T00:00:00Z）起算的毫秒數表示。                                                                                                                           |
+| updated_at        | `number` | 上次更新終端使用者資訊的時間，以 Unix 時間戳記表示。單位請參閱下方的注意事項。                                                                                                                                 |
 
-其他 [標準宣告 (Standard claims)](https://openid.net/specs/openid-connect-core-1_0.html#StandardClaims) 包含 `family_name`、`given_name`、`middle_name`、`nickname`、`preferred_username`、`profile`、`website`、`gender`、`birthdate`、`zoneinfo` 及 `locale` 也會包含在 `profile` 權限範圍內，無需額外請求 userinfo endpoint。與上表宣告不同的是，這些宣告僅在其值不為空時才會回傳，而上表宣告若值為空則會回傳 `null`。
+其他[標準宣告 (Claim)](https://openid.net/specs/openid-connect-core-1_0.html#StandardClaims)，包括 `family_name`、`given_name`、`middle_name`、`nickname`、`preferred_username`、`profile`、`website`、`gender`、`birthdate`、`zoneinfo` 和 `locale`，也會包含在 `profile` 權限範圍 (Scope) 中，無須請求 userinfo 端點。與上述宣告 (Claim) 不同的是，只有在這些宣告 (Claim) 的值不為空時才會回傳；而上述宣告 (Claim) 的值為空時則會回傳 `null`。
 
 :::note
-與標準宣告不同，`created_at` 與 `updated_at` 宣告使用毫秒而非秒為單位。
+在 <CloudLink to="/tenant-settings/oidc-configs">Console > Tenant settings > OIDC configs</CloudLink> > **OIDC conformance** 中啟用 **Return `updated_at` in seconds** 時，Logto 會依 OpenID Connect 的要求，回傳自 Unix 紀元起算的秒數作為 `updated_at`。否則，Logto 會以毫秒為單位回傳 `updated_at`。Logto 自訂宣告 (Claim) `created_at` 一律以毫秒為單位。
 :::
 
 **`email`**
 
-| Claim name     | Type      | Description                                                          |
-| -------------- | --------- | -------------------------------------------------------------------- |
-| email          | `string`  | 使用者的電子郵件地址 (The email address of the user)                 |
-| email_verified | `boolean` | 電子郵件地址是否已驗證 (Whether the email address has been verified) |
+| 宣告 (Claim) 名稱 | 類型      | 說明                   |
+| ----------------- | --------- | ---------------------- |
+| email             | `string`  | 使用者的電子郵件地址   |
+| email_verified    | `boolean` | 電子郵件地址是否已驗證 |
 
 **`phone`**
 
-| Claim name            | Type      | Description                                                     |
-| --------------------- | --------- | --------------------------------------------------------------- |
-| phone_number          | `string`  | 使用者的電話號碼 (The phone number of the user)                 |
-| phone_number_verified | `boolean` | 電話號碼是否已驗證 (Whether the phone number has been verified) |
+| 宣告 (Claim) 名稱     | 類型      | 說明               |
+| --------------------- | --------- | ------------------ |
+| phone_number          | `string`  | 使用者的電話號碼   |
+| phone_number_verified | `boolean` | 電話號碼是否已驗證 |
 
 **`address`**
 
-請參閱 [OpenID Connect Core 1.0](https://openid.net/specs/openid-connect-core-1_0.html#AddressClaim) 以瞭解 address 宣告的詳細資訊。
+地址宣告 (Claim) 的詳細資訊請參閱 [OpenID Connect Core 1.0](https://openid.net/specs/openid-connect-core-1_0.html#AddressClaim)。
 
 :::info
-標註為 **（預設）** 的權限範圍 (Scopes) 會由 Logto SDK 自動請求。當請求對應權限範圍時，標準 OIDC 權限範圍下的宣告 (Claims) 會始終包含於 ID 權杖 (ID token) 中，且無法關閉。
+標示為 **（預設）** 的權限範圍 (Scope) 一律會由 Logto SDK 請求。請求對應的權限範圍 (Scope) 時，標準 OIDC 權限範圍 (Scope) 下的宣告 (Claim) 一律會包含在 ID 權杖 (ID token) 中，無法關閉。
 :::
 
-### 擴充權限範圍 (Extended scopes) {#extended-scopes}
+### 擴充權限範圍 (Scope) {#extended-scopes}
 
-以下權限範圍由 Logto 擴充，會透過 [userinfo endpoint](https://openid.net/specs/openid-connect-core-1_0.html#UserInfo) 回傳宣告 (Claims)。這些宣告也可透過 <CloudLink to="/customize-jwt">Console > Custom JWT</CloudLink> 設定直接包含於 ID 權杖 (ID token) 中。詳情請參閱 [自訂 ID 權杖 (Custom ID token)](/developers/custom-id-token)。
+以下權限範圍 (Scope) 是由 Logto 擴充，並會透過 [userinfo 端點](https://openid.net/specs/openid-connect-core-1_0.html#UserInfo)回傳宣告 (Claim)。你也可以透過 <CloudLink to="/customize-jwt">Console > Custom JWT</CloudLink> 設定，將這些宣告 (Claim) 直接包含在 ID 權杖 (ID token) 中。詳情請參閱[自訂 ID 權杖](/developers/custom-id-token)。
 
 **`custom_data`**
 
-| Claim name  | Type     | Description                                    | Included in ID token by default |
-| ----------- | -------- | ---------------------------------------------- | ------------------------------- |
-| custom_data | `object` | 使用者的自訂資料 (The custom data of the user) |                                 |
+| 宣告 (Claim) 名稱 | 類型     | 說明             | 預設包含於 ID 權杖 (ID token) |
+| ----------------- | -------- | ---------------- | ----------------------------- |
+| custom_data       | `object` | 使用者的自訂資料 |                               |
 
 **`identities`**
 
-| Claim name     | Type     | Description                                                   | Included in ID token by default |
-| -------------- | -------- | ------------------------------------------------------------- | ------------------------------- |
-| identities     | `object` | 使用者的連結身分 (The linked identities of the user)          |                                 |
-| sso_identities | `array`  | 使用者的連結 SSO 身分 (The linked SSO identities of the user) |                                 |
+| 宣告 (Claim) 名稱 | 類型     | 說明                  | 預設包含於 ID 權杖 (ID token) |
+| ----------------- | -------- | --------------------- | ----------------------------- |
+| identities        | `object` | 使用者連結的身分      |                               |
+| sso_identities    | `array`  | 使用者連結的 SSO 身分 |                               |
 
 **`roles`**
 
-| Claim name | Type       | Description                          | Included in ID token by default |
-| ---------- | ---------- | ------------------------------------ | ------------------------------- |
-| roles      | `string[]` | 使用者的角色 (The roles of the user) | ✅                              |
+| 宣告 (Claim) 名稱 | 類型       | 說明         | 預設包含於 ID 權杖 (ID token) |
+| ----------------- | ---------- | ------------ | ----------------------------- |
+| roles             | `string[]` | 使用者的角色 | ✅                            |
 
 **`urn:logto:scope:organizations`**
 
-| Claim name        | Type       | Description                                                      | Included in ID token by default |
-| ----------------- | ---------- | ---------------------------------------------------------------- | ------------------------------- |
-| organizations     | `string[]` | 使用者所屬的組織 ID (The organization IDs the user belongs to)   | ✅                              |
-| organization_data | `object[]` | 使用者所屬的組織資料 (The organization data the user belongs to) |                                 |
+| 宣告 (Claim) 名稱 | 類型       | 說明                 | 預設包含於 ID 權杖 (ID token) |
+| ----------------- | ---------- | -------------------- | ----------------------------- |
+| organizations     | `string[]` | 使用者所屬的組織 ID  | ✅                            |
+| organization_data | `object[]` | 使用者所屬組織的資料 |                               |
 
 :::note
-這些組織宣告 (Organization claims) 也可在使用 [不透明權杖 (Opaque token)](/concepts/opaque-token) 時，透過 userinfo endpoint 取得。然而，不透明權杖無法作為組織權杖 (Organization tokens) 來存取組織專屬資源。詳見 [不透明權杖與組織 (Opaque token and organizations)](/concepts/opaque-token#opaque-token-and-organizations)。
+使用[不透明權杖 (Opaque token)](/concepts/opaque-token) 時，也可以透過 userinfo 端點取得這些組織宣告 (Claim)。不過，不透明權杖 (Opaque token) 無法作為組織權杖，用於存取組織專屬資源。詳情請參閱[不透明權杖與組織](/concepts/opaque-token#opaque-token-and-organizations)。
 :::
 
 **`urn:logto:scope:organization_roles`**
 
-| Claim name         | Type       | Description                                                                                                                                                | Included in ID token by default |
-| ------------------ | ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------- |
-| organization_roles | `string[]` | 使用者所屬組織角色，格式為 `<organization_id>:<role_name>` (The organization roles the user belongs to with the format of `<organization_id>:<role_name>`) | ✅                              |
+| 宣告 (Claim) 名稱  | 類型       | 說明                                                         | 預設包含於 ID 權杖 (ID token) |
+| ------------------ | ---------- | ------------------------------------------------------------ | ----------------------------- |
+| organization_roles | `string[]` | 使用者所屬的組織角色，格式為 `<organization_id>:<role_name>` | ✅                            |
