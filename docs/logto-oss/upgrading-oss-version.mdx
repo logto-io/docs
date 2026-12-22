@@ -48,7 +48,7 @@ You can upgrade across multiple versions at once. Deploying alterations to the t
 
 ## Upgrade steps \{#upgrade-steps}
 
-In the examples below, `1.45.0` is the target version. Replace it, and the database URL, with your own values.
+The examples below use Logto `1.45.0` or, for Helm, chart `0.1.2`. Replace the version and database settings with your own values.
 
 ### Docker \{#docker}
 
@@ -166,7 +166,7 @@ If your setup is based on the demo `docker-compose.yml`, its Postgres container 
 
 ### Kubernetes \{#kubernetes}
 
-Deploy the alterations once with a Job, then roll out the new image.
+If you installed the Logto Helm chart, [upgrade with Helm](#helm) instead. Otherwise, deploy the alterations once with a Job, then roll out the new image.
 
 1. Create a Job that runs the alterations with the new image:
 
@@ -207,11 +207,37 @@ Deploy the alterations once with a Job, then roll out the new image.
    kubectl rollout status deployment/logto
    ```
 
-If you deploy with Helm or a GitOps tool, run the Job before the Deployment is updated, for example as a Helm `pre-upgrade` hook or an Argo CD `PreSync` hook.
+If you deploy with a GitOps tool, run the Job before the Deployment is updated, for example as an Argo CD `PreSync` hook.
 
 :::warning
 
 Deploy alterations from one place only. The CLI does not lock the database while it deploys alterations, so don't deploy them from the startup command of every replica.
+
+:::
+
+### Upgrade with Helm \{#helm}
+
+The [experimental Logto chart](/logto-oss/deployment-and-configuration#helm) has its own `version`, which you select with `--version`. Check its `appVersion` to see which Logto image it uses by default. A chart update can leave the Logto version unchanged.
+
+```bash
+helm show chart oci://ghcr.io/logto-io/charts/logto --version 0.1.2
+```
+
+The following command uses `--reset-then-reuse-values` (Helm 3.14 or later) to apply the new chart defaults and then restore your overrides. Before running it, check two settings:
+
+- If you previously pinned `image.tag`, Helm keeps that override. Add `--set-string image.tag=1.47.0` to pin an exact Logto release or `--set-string image.tag=` to return to the chart's `appVersion`. The Deployment and migration Job use the same image.
+- `database.migrateOnUpgrade=true` runs one Job before Helm replaces the old Pods. If the Job fails, Helm stops the rollout. If you manage alterations separately, deploy them first with the target image and set `database.migrateOnUpgrade=false`.
+
+```bash
+helm upgrade logto oci://ghcr.io/logto-io/charts/logto \
+  --version 0.1.2 --namespace logto --wait --timeout 10m \
+  --reset-then-reuse-values \
+  --set database.migrateOnUpgrade=true
+```
+
+:::warning
+
+Allow enough time for the migration. If Helm times out, check `kubectl -n logto get job logto-migrate` before retrying. A retry deletes the previous Job even if it's still running. `helm rollback` does not [roll back database alterations](#roll-back).
 
 :::
 
