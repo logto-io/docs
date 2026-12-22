@@ -2,282 +2,244 @@
 slug: /quick-starts/supabase
 sidebar_label: Supabase
 sidebar_custom_props:
-  description: 將 Logto 與 Supabase 整合。
+  description: 使用 Logto 處理驗證，並使用 Supabase 作為資料庫。
   logoFilename: 'supabase.svg'
 ---
 
+import SupabaseIntegrationComparison from '../../fragments/_supabase-integration-comparison.mdx';
+
 # 為你的 Supabase 應用程式新增驗證 (Authentication)
 
-## Supabase 基礎知識 \{#supabase-basics}
-
-Supabase 利用 [Postgres 的 Row-Level Security（行級安全性）](https://www.postgresql.org/docs/current/ddl-rowsecurity.html) 來控制資料存取權限。簡單來說，透過為資料庫中的資料表建立 Row Level Security（RLS）政策，我們可以限制並管理誰能讀取、寫入和更新資料表中的資料。
-
-假設你的資料庫中有一個名為「posts」的資料表，內容如下：
-
-<img src="/img/assets/posts-table.webp" alt="Posts table" />
-
-資料表中的 `user_id` 欄位代表每筆貼文資料所屬的使用者。你可以根據 `user_id` 欄位限制每個使用者只能存取自己的貼文資料。
-
-然而，在實作這個功能之前，Supabase 需要能夠識別目前存取資料庫的使用者。
-
-### 將使用者資料加入 Supabase 請求 \{#add-user-data-to-the-supabase-requests}
-
-由於 Supabase 支援 JWT，當我們的應用程式與 Supabase 互動時，可以利用 Supabase 提供的 JWT secret 產生一個包含使用者資料的 JWT，並在請求時將此 JWT 作為驗證 (Authentication) 標頭。Supabase 收到請求後，會自動驗證 JWT 的有效性，並在後續流程中允許存取其中的資料。
-
-首先，可以在 Supabase 控制台的「Project Settings」中取得 Supabase 提供的 JWT secret：
-
-<img src="/img/assets/supabase-api-settings.webp" alt="Supabase API settings page" />
-
-接著，當我們使用 Supabase SDK 向 Supabase 發送請求時，就利用這個 secret 產生 JWT，並將其作為驗證 (Authentication) 標頭附加到請求上。（請注意，此流程應在你的應用程式後端服務中執行，JWT secret 絕不可暴露給第三方。）
-
-```jsx
-import { createClient } from '@supabase/supabase-js';
-import { sign } from 'jsonwebtoken';
-
-/
- * 注意：
- * 你可以在與 JWT Secret 相同的位置找到 SUPABASE_URL、SUPABASE_ANON_KEY。
- */
-const SUPABASE_URL = process.env.SUPABASE_URL;
-const SUPABASE_ANON_KEY = process.env.SUPABASE_ANON_KEY;
-
-const SUPABASE_JWT_SECRET = process.env.SUPABASE_JWT_SECRET;
-
-export const getSupabaseClient = (userId) => {
-  const jwtPayload = {
-    userId,
-  };
-
-  const jwt = sign(jwtPayload, SUPABASE_JWT_SECRET, {
-    expiresIn: '1h', // 僅作為示範
-  });
-
-  const client = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
-    global: {
-      headers: {
-        Authorization: `Bearer ${jwt}`,
-      },
-    },
-  });
-
-  return client;
-};
-```
-
-接下來，前往 Supabase 控制台的 SQL Editor，建立一個用於取得請求中 userId 的函式：
-
-<img src="/img/assets/create-get-user-id-function.webp" alt="Create get user ID function" />
-
-圖片中使用的程式碼如下：
-
-```sql
-create or replace function auth.user_id() returns text as $$
-  select nullif(current_setting('request.jwt.claims', true)::json->>'userId', '')::text;
-$$ language sql stable;
-```
-
-如程式碼所示，在 Supabase 中，你可以透過呼叫 `request.jwt.claims` 取得我們產生的 JWT 的 payload。payload 中的 `userId` 欄位即為我們設定的值。
-
-有了這個函式，Supabase 就能判斷目前存取資料庫的使用者。
-
-### 建立 Row-Level Security 政策 \{#create-row-level-security-policy}
-
-接下來，我們可以建立一個 Row-Level Security 政策，根據 posts 資料表中的 `user_id` 欄位，限制每個使用者只能存取自己的貼文資料。
-
-1. 前往 Supabase 控制台的 Table Editor 頁面，選擇 posts 資料表。
-2. 點擊表格上方的「Add RLS Policy」。
-3. 在彈出的視窗中點擊「Create policy」。
-4. 輸入 Policy Name 並選擇 SELECT Policy 指令。
-5. 在下方 `using` 區塊輸入：
-
-```sql
-auth.user_id() = user_id
-```
-
-<img src="/img/assets/create-rls-policy.webp" alt="Create RLS policy" />
-
-透過這類政策，即可實現 Supabase 內的資料存取控制。
-
-在實際應用中，你會建立各種政策來限制使用者的資料插入與修改等操作，但這超出本文範圍。更多關於 Row-Level Security（RLS）的資訊，請參閱 [Secure your data using Postgres Row Level Security](https://supabase.com/docs/guides/database/postgres/row-level-security)。
-
-### 與 Logto 的基本整合流程 \{#basic-integration-process-with-logto}
-
-如前所述，Supabase 透過 RLS 進行存取控制，因此與 Logto（或其他驗證 (Authentication) 服務）整合的關鍵在於取得授權使用者的 user id 並傳遞給 Supabase。整個流程如下圖所示：
+使用 Supabase 的[第三方驗證 (Third-Party Auth, Custom OIDC)](https://supabase.com/docs/guides/auth/third-party/custom-oidc)，使用者透過 Logto 登入，接著你的應用程式會將 Logto JWT 存取權杖 (Access token) 直接傳送至 Supabase。Supabase 會根據 Logto 的 OIDC 探索端點和 JWKS 端點驗證每個權杖，然後強制執行 Postgres 資料列層級安全性 (RLS) 政策。你不需要自訂後端來簽發第二個 JWT，也不需要在 `auth.users` 中建立對應資料列。
 
 ```mermaid
 sequenceDiagram
-	Participant U as 終端使用者 (End user)
-	Participant Logto
-	Participant B as 應用程式後端服務 (App backend service)
-	Participant Supabase
+  participant App as 你的應用程式 (瀏覽器 / 行動裝置)
+  participant Logto as Logto (OIDC IdP)
+  participant SB as Supabase (Data API / RLS)
 
-	U->>Logto: 使用 Logto 登入 (Sign in with Logto)
-	Logto-->>U: `access_token`
-	U->>B: 以 `access_token` 請求資料 (Request data with `access_token`)
-	B->>B: 從 `access_token` 取得 `user_id` (Retrieve `user_id` from `access_token`)
-	B->>B: 以 `user_id` 與 `Supabase JWT secret` 產生 jwt (Generate jwt by `user_id` & `Supabase JWT secret`)
-	B->>Supabase: 以 jwt 請求資料 (Request data with jwt)
-	Supabase-->>B: 回傳資料 (Responded data)
-	B-->>U: 回傳資料 (Responded data)
+  App->>Logto: 登入並要求 API 資源權杖
+  Logto-->>App: JWT 存取權杖 (sub, iss, role="authenticated")
+  App->>SB: 透過 supabase-js 查詢 (apikey + Bearer JWT)
+  SB->>Logto: 透過 OIDC 探索和 JWKS 驗證簽章 (已快取)
+  SB-->>App: 強制執行 RLS (auth.jwt()->>'sub') 並傳回資料列
 ```
 
-接下來，我們將根據此流程圖說明如何將 Logto 與 Supabase 整合。
+## 選擇合適的整合方式 \{#choose-the-right-integration}
 
-## Logto 整合 \{#logto-integration}
+<SupabaseIntegrationComparison />
 
-Logto 提供多種框架與程式語言的整合指南。
+本指南將逐步說明 **第三方驗證 (Third-Party Auth, Custom OIDC)** 的整合方式，讓使用者建立和讀取自己的貼文。如果你已有第三方驗證設定，或受到環境限制，請直接前往相應章節：
 
-一般來說，這些框架與語言建構的應用程式可分為 Native app、SPA（單頁應用程式）、傳統 Web app 以及 M2M（機器對機器）app。你可以前往 [Logto 快速入門](/quick-starts) 頁面，根據你使用的技術棧將 Logto 整合進你的應用程式。之後，請依照下方說明，根據應用程式型態將 Logto 整合進你的專案。
+- 現有政策呼叫 `auth.user_id()` -> [遷移現有的 `auth.user_id()` 政策](#migrate-existing-policies)
+- Logto Cloud Free 正式環境租用戶或本機 Supabase CLI -> [使用匯入的 ES256 簽署金鑰](#use-an-imported-signing-key)
 
-### Native app 或 SPA \{#native-app-or-spa}
+## 先決條件 \{#prerequisites}
 
-Native app 與 SPA 都在你的裝置上執行，登入後取得的憑證（存取權杖 (Access token)）會儲存在本地裝置。
+- Supabase Cloud 專案。請注意，Supabase 會將第三方驗證的使用量與 Supabase Auth 分開計算；目前方案的使用額度請參閱 [Supabase 定價](https://supabase.com/pricing)。
+- 具備 **API 資源** 和 **Custom JWT** 的 Logto 租用戶（[Logto OSS](/logto-oss)、[Logto Cloud 開發租用戶](/logto-cloud/tenant-settings#development)，或 Cloud Pro 以上的正式環境租用戶）。如果使用 Cloud Free 正式環境租用戶或本機 Supabase CLI 開發，請[使用匯入的 ES256 簽署金鑰](#use-an-imported-signing-key)。
+- 已整合 Logto SDK 的應用程式。本指南使用 [Vanilla JS 快速入門](/quick-starts/vanilla-js)（`@logto/browser`），相同模式也適用於任何 Logto SDK。
 
-因此，當你的應用程式要與 Supabase 整合時，必須透過你的後端服務與 Supabase 互動，因為你不能在每個使用者裝置上暴露敏感資訊（如 Supabase JWT secret）。
+## 步驟 1：設定 Logto \{#logto-integration}
 
-假設你使用 React 與 Express 建構 SPA，並已依照 [Logto React SDK 指南](/quick-starts/react) 成功將 Logto 整合進應用程式（可參考我們的 [react 範例程式碼](https://github.com/logto-io/js/tree/master/packages/react-sample)）。此外，你已根據 [驗證存取權杖 (Validate access tokens)](/authorization/validate-access-tokens) 指南，在後端伺服器加入 Logto 存取權杖驗證。
+### 建立 API 資源 \{#create-an-api-resource}
 
-接下來，你將使用從 Logto 取得的存取權杖向後端伺服器請求使用者資料：
+1. 前往 <CloudLink to="/api-resources">主控台 > API 資源</CloudLink>，並建立新的 API 資源。
+2. 為它指定唯一的 URI 識別碼，例如 `https://api.example.com/supabase`。
 
-```jsx
-import { useLogto } from '@logto/react';
-import { useState, useEffect } from 'react';
-import PostList from './PostList';
+**為什麼需要這項設定？** 如果沒有資源標示符 (Resource indicator)，Logto 會簽發 Supabase 無法驗證的不透明權杖 (Opaque token)。這個識別碼只是放在權杖 `aud` 宣告中的邏輯 URI，不需要是可連線的 URL，也不必與 Supabase 專案 URL 相符。
 
-const endpoint = '<https://www.mysite.com/api/posts>';
-const resource = '<https://www.mysite.com/api>';
+### 使用 Custom JWT 新增 Postgres `role` 宣告 \{#add-the-postgres-role-claim-with-custom-jwt}
 
-function PostPage() {
-  const { isAuthenticated, getAccessToken } = useLogto();
-  const [posts, setPosts] = useState();
+1. 前往 <CloudLink to="/customize-jwt">主控台 > Custom JWT</CloudLink>，選取 **使用者存取權杖 (Access token)**，然後按一下 **新增自訂宣告**（請參閱[建立自訂存取權杖指令碼](/developers/custom-token-claims/create-script)）。
+2. 僅針對你的 Supabase API 資源新增 `role` 宣告。如果你已有指令碼，請將此條件合併至其中，並保留現有宣告：
 
-  useEffect(() => {
-    const fetchPosts = async () => {
-      const response = await fetch(endpoint, {
-        headers: {
-          Authorization: `Bearer ${await getAccessToken(resource)}`,
-        },
-      });
-      setPosts(response.json());
-    };
-
-    if (isAuthenticated) {
-      void fetchPosts();
-    }
-  }, [isAuthenticated, getAccessToken]);
-
-  return <PostList posts={posts} />;
-}
-
-export default PostPage;
-```
-
-在你的後端伺服器中，你已透過 middleware 從存取權杖中擷取登入使用者的 id：
-
-```jsx
-// auth-middleware.ts
-import { createRemoteJWKSet, jwtVerify } from 'jose';
-
-//...
-
-export const verifyAuthFromRequest = async (ctx, next) => {
-  // 擷取權杖
-  const token = extractBearerTokenFromHeaders(ctx.request.headers);
-
-  const { payload } = await jwtVerify(
-    token, // 從請求標頭擷取的原始 Bearer Token
-    createRemoteJWKSet(new URL('https://<your-logto-domain>/oidc/jwks')), // 使用從 Logto 伺服器查詢的 jwks_uri 產生 jwks
-    {
-      // 權杖的預期簽發者，應由 Logto 伺服器簽發
-      issuer: 'https://<your-logto-domain>/oidc',
-      // 權杖的預期受眾，應為目前 API 的資源標示符 (resource indicator)
-      audience: '<your request listener resource indicator>',
-    }
-  );
-
-  // 如果你使用 RBAC
-  assert(payload.scope.includes('some_scope'));
-
-  // 自訂 payload 邏輯
-  ctx.auth = {
-    userId: payload.sub,
-  };
-
-  return next();
+```js
+const getCustomJwtClaims = async ({ token }) => {
+  return token.aud === 'https://api.example.com/supabase' ? { role: 'authenticated' } : {};
 };
 ```
 
-現在，你可以使用前述的 `getSupabaseClient`，將 `userId` 附加到後續請求 Supabase 所用的 JWT。你也可以建立 middleware，為需要與 Supabase 互動的請求建立 Supabase client：
+**為什麼要注入 `role: 'authenticated'`？** Supabase 會在每個 Data API、Storage 和 Realtime 請求中，將 JWT 的 `role` 宣告對應至 Postgres 資料庫角色。若沒有 `role: 'authenticated'`，即使 Logto JWT 有效，仍會以 `anon` 角色執行，並且無法通過任何 `to authenticated` RLS 政策。
 
-```jsx
-export const withSupabaseClient = async (ctx, next) => {
-  ctx.supabase = getSupabaseClient(ctx.auth.userId);
+:::note
+終端使用者存取 Supabase 時，請使用 **使用者存取權杖 (Access token)**。Custom JWT 支援使用者和機器對機器存取權杖，不支援 ID 權杖 (ID token)。在機器對機器存取權杖中，`sub` 代表的是應用程式，而不是使用者。
+:::
 
-  return next();
-};
+## 步驟 2：在 Supabase 第三方驗證中新增 Logto \{#configure-third-party-auth}
+
+1. 在 Supabase Dashboard 中，前往 **Authentication > Sign In / Providers > Third-Party Auth > Add provider > Custom OIDC**。
+2. 將 **Issuer URL** 設為 `https://<your-logto-domain>/oidc`，然後儲存。
+
+請使用應用程式登入時所用的確切 Logto 網域，並且**不要在結尾加上斜線** (`/`)，如此 URL 才會與權杖的 `iss` 宣告逐字元完全相符。
+
+Supabase Cloud 原生支援 Logto 預設的 **ES384**（EC P-384）簽章、RFC 9068 `at+jwt` 權杖類型，以及自訂 `aud` 宣告。你不需要將 Logto 的簽署演算法改為 RS256。
+
+## 步驟 3：建立資料表和 RLS 政策 \{#create-row-level-security-policy}
+
+Logto 使用者 ID 是較短的字串，而非 UUID。Supabase 內建的 `auth.uid()` 會將 `sub` 轉型為 `uuid`，並在主體不是 UUID 時失敗。請將 `user_id` 儲存為 `text`，並在政策中直接讀取 `(select auth.jwt()->>'sub')`。
+
+在 Supabase SQL Editor 中執行以下 SQL：
+
+```sql
+create table public.posts (
+  id bigint generated always as identity primary key,
+  -- 自動將新資料列指派給目前的 Logto 使用者
+  user_id text not null default (auth.jwt()->>'sub'),
+  title text not null
+);
+
+create index posts_user_id_idx on public.posts (user_id);
+
+alter table public.posts enable row level security;
+
+-- 如果建立專案時停用了「自動授予 API 對新資料表的存取權」，則必須執行此項
+grant select, insert on public.posts to authenticated;
+
+create policy "Read own posts" on public.posts
+  for select to authenticated
+  using ((select auth.jwt()->>'sub') = user_id);
+
+create policy "Create own posts" on public.posts
+  for insert to authenticated
+  with check ((select auth.jwt()->>'sub') = user_id);
 ```
 
-在後續處理流程中，你可以直接呼叫 `ctx.supabase` 與 Supabase 互動：
+此結構描述中的重點：
 
-```jsx
-const fetchPosts = async (ctx) => {
-	cosnt { data } = await ctx.supabase.from('posts').select('*');
+- **`grant` 與 RLS：** Postgres 授權可允許資料表層級的操作，而[資料列層級安全性 (RLS)](https://supabase.com/docs/guides/database/postgres/row-level-security) 則會限制每位使用者可操作哪些資料列。如果建立 Supabase 專案時取消勾選 **自動授予 API 對新資料表的存取權**，即使已有 RLS 政策，省略 `grant` 仍會造成權限錯誤。
+- **`(select auth.jwt()->>'sub')`：** 將宣告查詢包在 `select` 中，可讓 Postgres 使用 `InitPlan` 每個陳述式快取一次值，而非針對每個資料列重新計算。
+- **`default` + `with check`：** 欄位預設值會在新增資料列時自動填入 `user_id`，而 `with check` 則會阻止呼叫端偽造其他使用者的 `user_id`。如果應用程式支援編輯或刪除資料列，請新增相應的 `grant update, delete` 陳述式，以及 `for update` / `for delete` 政策。
 
-	return data;
-}
+### 與其他驗證提供者共用專案時，依簽發者限制存取 \{#restrict-by-issuer}
+
+如果你的 Supabase 專案也使用 Supabase Auth 或其他第三方驗證提供者，來自不同簽發者的兩位使用者可能會有相同的 `sub` 值。若資料表僅供 Logto 使用，請新增一項**限制性**政策，要求簽發者檢查和所有權政策都必須通過。請將簽發者替換為你註冊的確切 URL（結尾不要加上斜線）：
+
+```sql
+create policy "Require the Logto issuer" on public.posts
+  as restrictive
+  for all to authenticated
+  using ((select auth.jwt()->>'iss') = 'https://<your-logto-domain>/oidc')
+  with check ((select auth.jwt()->>'iss') = 'https://<your-logto-domain>/oidc');
 ```
 
-在這段程式碼中，Supabase 會根據先前設定的政策，只回傳屬於目前使用者的貼文資料。
+## 步驟 4：連線 Supabase 用戶端並驗證設定 \{#connect-the-supabase-client}
 
-### 傳統 Web app \{#traditional-web-app}
+在應用程式中安裝 `@supabase/supabase-js`，接著從 Supabase Dashboard 的 **Project Settings > Data API** 複製 **Project URL**，並從 **Project Settings > API Keys** 複製你的**可公開金鑰** (`sb_publishable_...`)。
 
-傳統 Web app 與 Native app 或 SPA 的主要差異在於，傳統 Web app 僅在 Web 伺服器上進行頁面渲染與更新。因此，使用者憑證由 Web 伺服器直接管理，而 Native app 與 SPA 則儲存在使用者裝置上。
+將 API 資源新增至 `LogtoClient`，並將 `accessToken` 回呼函式傳給 `createClient`：
 
-在 Supabase 中將 Logto 與傳統 Web app 整合時，可以直接從後端取得登入使用者的 id。
-
-以 Next.js 專案為例，當你依照 [Next.js SDK 指南](/quick-starts/next-app-router) 將 Logto 整合進專案後，可以使用 Logto SDK 取得使用者資訊，並產生對應的 JWT 與 Supabase 互動。
-
-```jsx
-import { getLogtoContext } from '@logto/next-server-actions';
-import { logtoConfig } from '@/logto';
-import { getSupabaseClient } from '@/utils';
-import PostList from './PostList';
-
-export default async function PostPage() {
-  const { cliams } = await getLogtoContext(logtoConfig);
-
-  // `cliams` 中的 `sub` 值即為 user id。
-  const supabase = getSupabaseClient(cliams.sub);
-
-  const { data: posts } = await supabase.from('posts').select('*');
-
-  return <PostList posts={posts} />;
-}
-```
-
-### 機器對機器 app \{#machine-to-machine-app}
-
-機器對機器（M2M, Machine-to-machine）常用於你的應用程式需直接與資源伺服器溝通的情境，例如靜態服務每日拉取貼文等。
-
-你可以參考 [機器對機器：使用 Logto 驗證 (Authentication)](/quick-starts/m2m) 指南進行機器對機器 app 的驗證 (Authentication)。Supabase 與機器對機器 app 的整合方式與 Native app、SPA 類似（詳見「[Native app 或 SPA](#native-app-or-spa)」章節），即先從 Logto 取得存取權杖，再透過受保護的後端 API 驗證。
-
-但需注意，Native app 與 SPA 通常面向終端使用者，因此取得的 user id 代表使用者本身；而機器對機器 app 的存取權杖則代表應用程式本身，access token payload 中的 `sub` 欄位是 M2M app 的 client id，而非特定使用者。因此，開發時需明確區分哪些資料是給 M2M app 使用。
-
-此外，若你希望特定 M2M app 以整個服務的身分存取 Supabase、繞過 RLS 限制，可以使用 Supabase 的 `service_role` secret 建立 Supabase client。這在你需要執行管理或自動化任務、必須存取所有資料且不受個別使用者 RLS 政策限制時非常有用。
-
-`service_role` secret 可在與 JWT secret 相同的頁面找到：
-
-<img src="/img/assets/service-role-secret.webp" alt="Service role secret" />
-
-建立 Supabase client 時，使用 `service_role` secret，該 client 即可存取資料庫中的所有資料：
-
-```jsx
+```ts
+import LogtoClient from '@logto/browser';
 import { createClient } from '@supabase/supabase-js';
 
-// ...
-const SUPABASE_SERVICE_ROLE_SCRET = process.env.SUPABASE_SERVICE_ROLE_SCRET;
+const resource = 'https://api.example.com/supabase';
 
-const client = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_SCRET, {
-  // ...options
+const logtoClient = new LogtoClient({
+  endpoint: 'https://<your-logto-domain>',
+  appId: '<your-logto-app-id>',
+  // 要求此資源會告知 Logto 簽發 JWT 存取權杖，而非不透明權杖。
+  // 在新增 `resources` 前已登入的使用者，必須先登出再重新登入。
+  resources: [resource],
+});
+
+const supabase = createClient('https://<project-ref>.supabase.co', 'sb_publishable_...', {
+  // Supabase 在初始化時（用於 Realtime）以及每次請求前都會立即呼叫此回呼函式。
+  // 使用 isAuthenticated() 檢查可避免在登入前發生錯誤。
+  accessToken: async () => {
+    if (!(await logtoClient.isAuthenticated())) {
+      return null;
+    }
+
+    return (await logtoClient.getAccessToken(resource)) ?? null;
+  },
 });
 ```
+
+請留意以下用戶端規則：
+
+- **使用 `accessToken`，而非靜態標頭：** 傳入 `accessToken` 回呼函式後，Logto SDK 就能自動更新過期的權杖。請避免設定靜態的 `global.headers.Authorization` 標頭。
+- **`supabase.auth.*` 已停用：** 設定 `accessToken` 後，驗證由 Logto 負責，呼叫任何 `supabase.auth.*` 方法都會擲回錯誤。
+- **伺服器端和 M2M 存取：** 對於必須略過 RLS 的受信任後端工作或[機器對機器服務](/quick-starts/m2m)，請在後端驗證呼叫端（例如驗證 Logto M2M 存取權杖），並使用獨立的僅限伺服器端 Supabase 用戶端搭配**密鑰** (`sb_secret_...`，可從 **Project Settings > API Keys** 取得)，不要使用舊版 `service_role` 金鑰。切勿在瀏覽器中公開密鑰。
+
+### 驗證設定 \{#verify-your-setup}
+
+處理完 Logto 登入回呼後，新增一篇貼文並查詢可檢視的資料列：
+
+```ts
+await supabase.from('posts').insert({ title: 'My first post' }).throwOnError();
+
+const { data: posts } = await supabase.from('posts').select('*').throwOnError();
+console.log(posts);
+// [{ id: 1, user_id: '<your-logto-user-id>', title: 'My first post' }]
+```
+
+若要驗證使用者之間的隔離情況：
+
+1. 以第二位 Logto 使用者登入，並且只執行 `select` 查詢。結果應為 `[]`。
+2. 嘗試執行 `supabase.from('posts').insert({ title: 'Spoofed', user_id: '<first-user-id>' })`。此操作應因違反 RLS 而失敗。
+
+如果驗證時請求失敗，請檢查以下常見原因：
+
+- **`permission denied for table posts`：** 可能是略過了 `grant select, insert on public.posts to authenticated;` 陳述式，或是 Custom JWT 指令碼未新增 `role: 'authenticated'`（導致請求退回使用 `anon`）。
+- **`401` 或 JWT 無效：** 確認 Supabase 中的簽發者 URL 結尾沒有斜線，且與你的 Logto 網域相符；並確認你是在將 `resources` 新增至 `LogtoClient` **之後**登入，避免傳送不透明權杖。
+
+## 遷移現有的 `auth.user_id()` 政策 \{#migrate-existing-policies}
+
+如果舊版整合使用 `userId` 宣告簽發自訂 JWT，並使用自訂的 `auth.user_id()` 或 `public.user_id()` 輔助函式，請直接在政策中以 `auth.jwt()` 取代輔助函式呼叫。請替換為你現有的政策名稱：
+
+```sql
+alter policy "Users can view own posts" on public.posts
+  using ((select auth.jwt()->>'userId') = user_id);
+```
+
+也請更新任何 `with check` 運算式和 SQL 遷移檔案。你不需要從受管理的 `auth` 結構描述中刪除函式，也不需要在 `public` 中重新建立函式。直接讀取 `auth.jwt()` 可避免透過 PostgREST RPC 公開輔助函式，也能避免 Supabase Security Advisor 的 `0011_function_search_path_mutable` 警告。
+
+若要在不停機的情況下停用共用的舊版 HS256 JWT 密鑰：
+
+1. 確認資料表中的現有 `userId` 值與 Logto 的 `sub` 值相符。
+2. 在 Supabase 中啟用第三方驗證，並暫時讓政策同時接受兩種宣告：`(select coalesce(auth.jwt()->>'sub', auth.jwt()->>'userId')) = user_id`。
+3. 使用可公開金鑰 (`sb_publishable_...`) 部署採用 `accessToken` 的用戶端。舊權杖過期後，將政策收緊為 `(select auth.jwt()->>'sub') = user_id`，並停用舊版金鑰（`anon` 和 HS256 JWT 密鑰）。
+
+## 使用匯入的 ES256 簽署金鑰 \{#use-an-imported-signing-key}
+
+如果你使用的是 Logto Cloud Free 正式環境租用戶（不含 Custom JWT），或透過 Supabase CLI 在本機開發（其 `config.toml` 目前不支援 Custom OIDC），你的後端可以使用匯入 Supabase 的金鑰簽署短效 ES256 JWT。
+
+1. 使用 Supabase CLI 產生 ES256 金鑰組。請將私密 JWK 保存在伺服器上，不要納入版本控制，並為開發和正式環境分別使用不同金鑰：
+
+   ```bash
+   supabase gen signing-key --algorithm ES256
+   ```
+
+2. 在 Supabase 中註冊金鑰：
+
+   - **Supabase Cloud：** 前往 **Project Settings > JWT Signing Keys**，匯入**單一私密 JWK 物件**（不要包在陣列中）以建立新的待命金鑰，然後按一下 **Rotate key** 啟用該金鑰。待命金鑰在輪替啟用前不會用於驗證。
+   - **本機 Supabase CLI：** 將 JWK 包在 **JSON 陣列**中（例如 `supabase/signing_key.json`），在 `supabase/config.toml` 的 `[auth]` 下新增 `signing_keys_path = "./signing_key.json"`（路徑相對於 `supabase/`），並執行 `supabase stop && supabase start` 重新啟動服務堆疊。
+
+3. 在已驗證的後端中，從伺服器工作階段讀取已驗證的 Logto 使用者 ID，並簽發短效 JWT。標頭中要包含 `alg: 'ES256'`、金鑰的 `kid`，以及 `typ: 'JWT'`：
+
+   ```ts
+   import { importJWK, SignJWT } from 'jose';
+
+   const privateJwk = JSON.parse(process.env.SUPABASE_SIGNING_JWK!);
+   const signingKey = await importJWK(privateJwk, 'ES256');
+
+   export async function mintSupabaseToken(logtoUserId: string) {
+     return new SignJWT({
+       sub: logtoUserId,
+       role: 'authenticated',
+     })
+       .setProtectedHeader({ alg: 'ES256', kid: privateJwk.kid, typ: 'JWT' })
+       .setIssuedAt()
+       .setExpirationTime('5m')
+       .sign(signingKey);
+   }
+   ```
+
+4. 在用戶端使用可公開金鑰初始化 Supabase，並在 `accessToken` 回呼函式中向後端取得新的權杖。沿用上述 `auth.jwt()->>'sub'` RLS 政策。如果你設定了 `iss` 限制性政策，請在 `SignJWT` 中設定 `.setIssuer(...)`，並在政策中使用完全相同的簽發者。
+
+## 相關資源 \{#related-resources}
+
+<Url href="/quick-starts/supabase-auth-custom-provider">
+  在 Supabase Auth 中將 Logto 作為自訂 OIDC 提供者使用
+</Url>

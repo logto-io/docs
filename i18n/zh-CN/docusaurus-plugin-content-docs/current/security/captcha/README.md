@@ -6,34 +6,36 @@ sidebar_position: 2
 
 # CAPTCHA 机器人防护
 
-CAPTCHA 机器人防护通过验证用户是否为人类，有效提升你的用户流程安全性，大幅减少机器人攻击。Logto 支持主流提供商，如 Google reCAPTCHA Enterprise 和 Cloudflare Turnstile。
+CAPTCHA 机器人防护通过验证用户是否为真人，帮助保护你的用户流程，显著减少机器人攻击。Logto 支持 Google reCAPTCHA Enterprise、Cloudflare Turnstile、Cap、GeeTest 和 Friendly Captcha 等主流提供商。
 
 :::note
-CAPTCHA 适用于标识符、密码、验证码、注册和找回密码等操作。不适用于 [magic link](/end-user-flows/one-time-token) 或 [passkey 登录](/end-user-flows/sign-up-and-sign-in/passkey-sign-in)，因此使用 magic link 或 passkey 完成登录的用户无需额外解决 CAPTCHA 挑战。
+目前，CAPTCHA 是租户级别的开关设置，不支持按流程或操作单独设置。每当交互开始或重新初始化时（例如，提交密码、开始用户名注册，或通过表单发送验证码），CAPTCHA 都会在登录、注册和密码恢复表单上运行。在验证码页面输入验证码或点击 **重新发送**，会复用当前交互，不会触发新的验证挑战。
+
+CAPTCHA 不适用于社交登录、企业单点登录 (SSO)、[魔法链接](/end-user-flows/one-time-token) 或 [通行密钥登录](/end-user-flows/sign-up-and-sign-in/passkey-sign-in)。
 :::
 
 :::note
-如果你使用 [Bring your UI](/customization/bring-your-ui/)，内置的 CAPTCHA 集成不会在你的自定义前端运行。你的自定义 UI 需要加载 CAPTCHA 提供商脚本，执行挑战，并在 `PUT /api/experience` 请求中以 `captchaToken` 发送令牌。
+如果你使用 [自带 UI](/customization/bring-your-ui/)，内置的 CAPTCHA 集成不会在你的自定义前端运行。你需要在自定义 UI 中加载 CAPTCHA 提供商脚本、执行验证挑战，并在 `PUT /api/experience` 请求中将令牌作为 `captchaToken` 发送。
 :::
 
 ## 启用 CAPTCHA 机器人防护 {#enabling-captcha-bot-protection}
 
-按照以下步骤为你的用户流程（标识符登录、密码登录、注册和找回密码）激活 CAPTCHA：
+按照以下步骤为用户流程（标识符登录、密码登录、注册和密码恢复）启用 CAPTCHA：
 
-1. **进入设置**：前往 **控制台 > 安全 > 机器人防护**。
-2. **选择提供商**：选择你偏好的 CAPTCHA 提供商（如 Google reCAPTCHA Enterprise 或 Cloudflare Turnstile）。
-3. **配置**：按照页面左侧的指引配置所选的 CAPTCHA 提供商。
-4. **保存**：点击 **保存并完成** 应用你的设置。
-5. **（可选）启用 CAPTCHA**：配置好提供商后，CAPTCHA 会自动在安全页面启用。不过，你也可以根据需要手动核查或调整设置。
+1. **前往设置**：进入 **控制台 > 安全 > 机器人防护**。
+2. **选择提供商**：选择你偏好的 CAPTCHA 提供商（例如 Google reCAPTCHA Enterprise 或 Cloudflare Turnstile）。
+3. **配置**：按照页面左侧的说明配置所选的 CAPTCHA 提供商。
+4. **保存**：点击 **保存并完成** 以应用设置。
+5. **（可选）启用 CAPTCHA**：配置提供商后，安全页面会自动启用 CAPTCHA。不过，你也可以根据需要手动检查或调整设置。
 
-## 预览 CAPTCHA 集成效果 {#previewing-captcha-integration}
+## 预览 CAPTCHA 集成 {#previewing-captcha-integration}
 
-你有两种方式预览和测试 CAPTCHA 集成效果：
+你可以通过以下两种方式预览和测试 CAPTCHA 集成：
 
-1. **使用你的应用程序**：进入你的应用的登录、注册或找回密码页面，尝试相关用户操作。
-2. **演示应用**：前往 **快速开始**，使用提供的演示应用测试 CAPTCHA 功能。
+1. **使用你的应用程序**：前往应用程序的登录、注册或密码恢复页面，尝试相应的用户操作。
+2. **演示应用**：前往 **开始使用**，使用提供的演示应用测试 CAPTCHA 功能。
 
-请确保在任一方式下，CAPTCHA 挑战如预期显示。
+请确保 CAPTCHA 验证挑战在任一方式下都能按预期显示。
 
 ## 支持的提供商 {#supported-providers}
 
@@ -41,6 +43,6 @@ CAPTCHA 适用于标识符、密码、验证码、注册和找回密码等操作
 
 - **Google reCAPTCHA Enterprise**
 - **Cloudflare Turnstile**
-- **[极验 GeeTest](/security/captcha/geetest)**
+- **[GeeTest](/security/captcha/geetest)**
 - **[Friendly Captcha](/security/captcha/friendly-captcha)**
 - **[Cap](/security/captcha/cap)**

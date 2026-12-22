@@ -1,0 +1,205 @@
+---
+slug: /quick-starts/supabase-auth-custom-provider
+sidebar_label: Supabase Auth（自訂提供者）
+description: 在 Supabase Auth 中將 Logto 設定為上游 OIDC 身分提供者。
+sidebar_custom_props:
+  description: 在 Supabase Auth 中將 Logto 用作自訂 OIDC 提供者。
+  logoFilename: 'supabase.svg'
+---
+
+import SupabaseIntegrationComparison from '../../fragments/_supabase-integration-comparison.mdx';
+
+# 在 Supabase Auth 中將 Logto 用作自訂 OIDC 提供者
+
+:::tip 使用 Logto 進行驗證 (Authentication)，並以 Supabase 作為資料庫？
+對大多數應用程式來說，尤其是新專案，請改用 **[Supabase Third-Party Auth](/quick-starts/supabase)**。Logto 會直接管理驗證 (Authentication) 與工作階段，Supabase 則作為你的資料庫使用，無須在 `auth.users` 中重複建立使用者。
+:::
+
+透過 Supabase Auth 的[自訂 OAuth/OIDC 提供者](https://supabase.com/docs/guides/auth/custom-oauth-providers)，你可以將 Logto 設定為上游 OIDC 身分提供者，類似於新增 Microsoft Entra ID 或 Okta 作為登入選項。當你的應用程式已使用 Supabase Auth，並需要整合由 Logto 驅動的生態系統（或在現有登入方式之外提供 Logto），同時又想保留 Supabase Auth 工作階段、`auth.users` 和 `auth.uid()` 資料列層級安全性（RLS）政策，且不安裝 Logto SDK 時，就適合採用此方式。
+
+```mermaid
+sequenceDiagram
+  participant App as 你的應用程式
+  participant SB as Supabase Auth
+  participant Logto as Logto（OIDC IdP）
+  participant DB as Supabase Data API（RLS）
+
+  App->>SB: signInWithOAuth({ provider: 'custom:logto' })
+  SB-->>App: 重新導向至 Logto /oidc/auth（PKCE）
+  App->>Logto: 使用者登入
+  Logto-->>SB: 授權碼 -> /auth/v1/callback
+  SB->>Logto: 交換授權碼並透過 JWKS 驗證 ES384 ID 權杖
+  SB-->>App: 以授權碼重新導向 -> Supabase 工作階段（auth.users UUID）
+  App->>DB: 使用 Supabase JWT 查詢 -> 強制執行 auth.uid() RLS
+```
+
+## 選擇適合的整合方式 \{#choose-the-right-integration}
+
+<SupabaseIntegrationComparison />
+
+本指南將逐步說明 **Supabase Auth 自訂提供者（自動探索 OIDC）** 的整合方式。
+
+## 先決條件 \{#prerequisites}
+
+- Supabase Cloud 專案。
+- Logto 租用戶（[Logto Cloud](https://cloud.logto.io) 或 [Logto OSS](/logto-oss)）。所有方案皆可使用，包括 Logto Cloud 免費正式環境租用戶，且不需要 API 資源或 Custom JWT。
+- 已在應用程式中安裝 `@supabase/supabase-js`。此整合方式**不需要** Logto SDK。
+
+## 步驟 1：設定 Logto \{#configure-logto}
+
+### 建立 Traditional web 應用程式 \{#create-a-traditional-web-application}
+
+1. 前往 <CloudLink to="/applications">Console > Applications</CloudLink>，點選 **Create application**，選擇 **Create app without framework**，再選取 **Traditional web**。
+   - 如果 Logto 是你自己的身分系統，請使用第一方 **Traditional web** 應用程式，這樣使用者就不會看到額外的使用者授權頁面。只有在你想為外部應用程式顯示使用者授權頁面時，才建立[第三方應用程式](/integrate-logto/third-party-applications)。
+2. 將 Supabase Auth 回呼 URL 新增至 **Redirect URIs**：
+
+```text
+https://<project-ref>.supabase.co/auth/v1/callback
+```
+
+3. 儲存應用程式，並複製其 **App ID**、**App secret** 和 **Issuer URL**（`https://<your-logto-domain>/oidc`）。
+
+Supabase Auth 開箱即支援驗證 Logto 預設的 **ES384**（EC P-384）ID 權杖簽章。你不需要將 Logto 的簽署金鑰切換為 RS256。
+
+### 為 `profile` 權限範圍設定以秒為單位的 `updated_at` \{#configure-updated-at-unit}
+
+當你要求 `profile` 權限範圍（`openid profile email`）時，Supabase Auth 預期 OIDC `updated_at` 宣告是以**秒**為單位的 10 位數 Unix 時間戳記（依據 OpenID Connect Core §5.1）。如果 Logto 回傳 13 位數的毫秒時間戳記，登入就會失敗，並顯示 `500 Database error saving new user`（Supabase Auth 記錄中會出現 `Time.MarshalJSON: year outside of range [0,9999]`）。
+
+- **新的 Logto 租用戶**預設會以秒為單位回傳 `updated_at`，因此你可以直接要求 `openid profile email`，無須額外設定。
+- **現有的 Logto 租用戶**為了維持回溯相容性，預設仍使用毫秒。在要求 `profile` 之前，請先為你的租用戶啟用以秒為單位的格式：
+  1. 前往 <CloudLink to="/tenant-settings/oidc-configs">Console > Tenant settings > OIDC configs</CloudLink>。
+  2. 在 **OIDC conformance** 區段，開啟 **Return `updated_at` in seconds** 並儲存。（你也可以呼叫 Management API `PATCH /api/configs/oidc-conformance`，並傳入 `{ "updatedAtInSeconds": true }`。）
+
+:::caution
+**Return `updated_at` in seconds** 會套用至**整個租用戶**：所有 OIDC 應用程式的 ID 權杖與 `/oidc/me` UserInfo 回應，以及對應 `updated_at` 的 SAML 應用程式。在現有租用戶啟用此設定前，請確認租用戶中沒有其他應用程式或 SDK 將 `updated_at` 解析為毫秒。Logto 自訂宣告 `created_at` 仍會以毫秒為單位。
+
+如果你改用 [Supabase Third-Party Auth](/quick-starts/supabase)，該流程使用存取權杖 (Access token)，不受此設定影響。
+:::
+
+**如果你的現有租用戶必須維持毫秒格式：**請不要使用 `profile`，並在 Supabase 和 `signInWithOAuth` 中都將權限範圍設為 **`openid email`**。登入、`email`、`email_verified` 和 `user_metadata.sub` 都能正常運作，但標準 `profile` 宣告（例如 `name`、`username`、`picture`、`preferred_username`、`given_name`、`family_name`、`nickname` 和 `locale`）不會同步至 `auth.users`。
+
+## 步驟 2：在 Supabase 中新增 Logto 作為自訂提供者 \{#add-custom-provider-in-supabase}
+
+1. 在 Supabase Dashboard 中，前往 **Authentication > Sign In / Providers > Custom Providers > New Provider**。
+2. 選取 **Auto-discovery (OIDC)** 作為設定方式。
+3. 設定提供者欄位：
+   - **Identifier**：必須以 `custom:` 開頭，例如 `custom:logto`。
+   - **Name**：顯示名稱，例如 `Logto`。
+   - **Client ID**：你的 Logto App ID。
+   - **Client Secret**：你的 Logto App secret。
+   - **Issuer URL**：`https://<your-logto-domain>/oidc`（**結尾不可加斜線**）。
+   - **Scopes**：`openid profile email`（如果你的現有 Logto 租用戶仍以毫秒為單位回傳 `updated_at`，請使用 `openid email`）。
+4. 點選 **Create and enable provider**。
+5. 前往 **Authentication > URL Configuration > Redirect URLs**，新增應用程式在登入後重新導向的回呼 URL（例如本機開發時使用 `http://localhost:3000/**`，或使用你的正式環境回呼 URL）。
+
+## 步驟 3：使用 Supabase Auth 登入 \{#sign-in-with-supabase-auth}
+
+從 **Project Settings > Data API** 複製你的 **Project URL**，並從 **Project Settings > API Keys** 複製你的 **publishable key**（`sb_publishable_...`）。
+
+建立標準 Supabase 用戶端，**不要**加入 `accessToken` 回呼，接著使用你的 `custom:` 提供者識別碼開始登入：
+
+```ts
+import { createClient } from '@supabase/supabase-js';
+
+// 使用不含 `accessToken` 的標準用戶端，讓 `supabase.auth` 維持啟用。
+const supabase = createClient('https://<project-ref>.supabase.co', 'sb_publishable_...', {
+  auth: {
+    flowType: 'pkce',
+  },
+});
+
+await supabase.auth.signInWithOAuth({
+  provider: 'custom:logto',
+  options: {
+    redirectTo: 'http://localhost:3000/auth/callback',
+    // 如果你的現有 Logto 租用戶仍以毫秒為單位回傳 `updated_at`，請使用 'openid email'。
+    scopes: 'openid profile email',
+  },
+});
+```
+
+在回呼路由中，將授權碼交換為 Supabase 工作階段（在採用預設 `detectSessionInUrl: true` 的瀏覽器 SPA 中，`@supabase/supabase-js` 也可以自動處理這個步驟）：
+
+```ts
+const code = new URLSearchParams(window.location.search).get('code');
+
+if (code) {
+  const { data, error } = await supabase.auth.exchangeCodeForSession(code);
+
+  if (error) {
+    throw error;
+  }
+
+  // `data.user.id` 是 Supabase `auth.users` 的 UUID。
+  // `data.user.user_metadata.sub` 會保留原始 Logto 使用者 ID。
+  console.log(data.user.id, data.user.user_metadata.sub);
+}
+```
+
+Supabase Auth 會執行以下操作：
+
+- Supabase 會在 `auth.users` 中建立或連結一筆資料列，並指派 Supabase UUID（`user.id`）、將 `app_metadata.provider` 設為 `'custom:logto'`，並將 Logto 原始使用者 ID 儲存在 `user_metadata.sub`。
+- **自動連結現有帳戶：**依預設，Supabase 會要求提供電子郵件宣告，並自動將 Logto 登入連結至電子郵件地址相同且已驗證的現有 `auth.users` 使用者，同時保留其 UUID 和 RLS 存取權。如果你的使用者可以在沒有電子郵件地址的情況下登入，請在自訂提供者中啟用 `email_optional`（以電子郵件為依據的自動連結仍需要已驗證的電子郵件）。
+
+## 步驟 4：使用 `auth.uid()` RLS 保護資料表並驗證 \{#protect-tables-with-rls}
+
+由於 Supabase Auth 會在 `auth.users` 中建立資料列並核發標準 Supabase JWT，現有的 UUID 外部索引鍵和 `auth.uid()` 政策都能維持原樣運作。
+
+在 Supabase SQL Editor 中執行以下 SQL：
+
+```sql
+create table public.user_notes (
+  id bigint generated always as identity primary key,
+  user_id uuid not null references auth.users(id) on delete cascade,
+  content text not null,
+  created_at timestamptz default now()
+);
+
+create index user_notes_user_id_idx on public.user_notes (user_id);
+
+alter table public.user_notes enable row level security;
+
+-- 如果建立專案時停用了「自動授予新資料表 API 存取權」，則必須執行此步驟
+grant select, insert on public.user_notes to authenticated;
+
+create policy "Users can view own notes" on public.user_notes
+  for select to authenticated
+  using ((select auth.uid()) = user_id);
+
+create policy "Users can insert own notes" on public.user_notes
+  for insert to authenticated
+  with check ((select auth.uid()) = user_id);
+```
+
+透過 Logto 登入後，確認資料列已建立且資料隔離正常：
+
+```ts
+const {
+  data: { user },
+} = await supabase.auth.getUser();
+
+await supabase
+  .from('user_notes')
+  .insert({ user_id: user!.id, content: 'My first note' })
+  .throwOnError();
+
+const { data: notes } = await supabase.from('user_notes').select('*').throwOnError();
+console.log(notes);
+```
+
+若要確認 RLS 是否生效：
+
+1. 嘗試使用不同的 UUID 新增資料（例如 `00000000-0000-4000-8000-000000000000`）。Supabase 應會以 Postgres 錯誤 `42501`（`new row violates row-level security policy`）拒絕這項操作。
+2. 使用未經驗證的用戶端查詢 `public.user_notes`。查詢結果應為 `[]`。
+
+## 疑難排解與架構注意事項 \{#troubleshooting-and-architecture-notes}
+
+- **在 Supabase 記錄中尋找回呼錯誤：**在 Supabase 的 API/Gateway 記錄中，失敗的 `/auth/v1/callback` 會顯示為 HTTP `302`，因為 Supabase 會將錯誤重新導向至你的應用程式 URL。開啟 **Logs > Auth Logs** 查看底層錯誤。
+- **`500 Database error saving new user`（`Time.MarshalJSON: year outside of range [0,9999]`）：**你要求了 `profile`，但你的 Logto 租用戶仍以毫秒為單位回傳 `updated_at`。請在 Logto 中啟用 **Return `updated_at` in seconds**，或將權限範圍改為 `openid email`。
+- **工作階段與權限維持分離：**Logto 只會在登入期間參與；後續的工作階段與 JWT 由 Supabase Auth 管理。Logto 的 RBAC 角色、組織 (Organization) 和 Custom JWT 宣告不會自動傳入 Supabase Auth JWT，而登出 Logto 也不會自動結束 Supabase 工作階段（請在應用程式中呼叫 `supabase.auth.signOut()`）。
+
+## 相關資源 \{#related-resources}
+
+<Url href="/quick-starts/supabase">將 Logto 與 Supabase Third-Party Auth（自訂 OIDC）整合</Url>
+
+<Url href="/integrate-logto/third-party-applications">第三方應用程式（OAuth / OIDC）</Url>

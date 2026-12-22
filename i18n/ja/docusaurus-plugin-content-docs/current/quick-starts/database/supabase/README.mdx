@@ -2,282 +2,248 @@
 slug: /quick-starts/supabase
 sidebar_label: Supabase
 sidebar_custom_props:
-  description: Logto を Supabase と統合する。
+  description: 認証 (Authentication) に Logto を、データベースに Supabase を使用します。
   logoFilename: 'supabase.svg'
 ---
 
-# Supabase アプリケーションへ認証機能の追加
+import SupabaseIntegrationComparison from '../../fragments/_supabase-integration-comparison.mdx';
 
-## Supabase の基本 \{#supabase-basics}
+# Supabase アプリケーションへ認証 (Authentication) 機能を追加する
 
-Supabase は [Postgres の Row-Level Security](https://www.postgresql.org/docs/current/ddl-rowsecurity.html) を利用してデータアクセス権限を制御します。簡単に言えば、データベース内のテーブルに対して Row Level Security ポリシーを作成することで、誰がテーブル内のデータを読み書き・更新できるかを制限・管理できます。
-
-ここでは、データベースに「posts」という名前のテーブルがあり、次のような内容があると仮定します：
-
-<img src="/img/assets/posts-table.webp" alt="Posts table" />
-
-テーブル内の `user_id` フィールドは、それぞれの投稿データがどのユーザーに属しているかを表します。`user_id` フィールドに基づいて、各ユーザーが自分自身の投稿データのみアクセスできるように制限できます。
-
-ただし、これを実現する前に、Supabase がデータベースへアクセスしている現在のユーザーを識別できる必要があります。
-
-### Supabase リクエストにユーザーデータを追加する \{#add-user-data-to-the-supabase-requests}
-
-Supabase は JWT をサポートしているため、アプリケーションが Supabase とやり取りする際、Supabase から提供された JWT シークレットを使ってユーザーデータを含む JWT を生成できます。この JWT をリクエスト時の認証 (Authentication) ヘッダーとして使用します。リクエストを受け取ると、Supabase は自動的に JWT の有効性を検証し、その後の処理全体で JWT 内のデータへアクセスできるようにします。
-
-まず、Supabase ダッシュボードの「Project Settings」から Supabase が提供する JWT シークレットを取得します：
-
-<img src="/img/assets/supabase-api-settings.webp" alt="Supabase API settings page" />
-
-次に、Supabase SDK を使って Supabase へリクエストを送る際、このシークレットを使って JWT を生成し、リクエストの認証 (Authentication) ヘッダーとして付与します。（この処理はアプリケーションのバックエンドサービス内で行い、JWT シークレットは第三者に絶対に公開しないでください）
-
-```jsx
-import { createClient } from '@supabase/supabase-js';
-import { sign } from 'jsonwebtoken';
-
-/
- * 注意:
- * SUPABASE_URL, SUPABASE_ANON_KEY は JWT シークレットと同じ場所で確認できます。
- */
-const SUPABASE_URL = process.env.SUPABASE_URL;
-const SUPABASE_ANON_KEY = process.env.SUPABASE_ANON_KEY;
-
-const SUPABASE_JWT_SECRET = process.env.SUPABASE_JWT_SECRET;
-
-export const getSupabaseClient = (userId) => {
-  const jwtPayload = {
-    userId,
-  };
-
-  const jwt = sign(jwtPayload, SUPABASE_JWT_SECRET, {
-    expiresIn: '1h', // デモ用
-  });
-
-  const client = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
-    global: {
-      headers: {
-        Authorization: `Bearer ${jwt}`,
-      },
-    },
-  });
-
-  return client;
-};
-```
-
-次に、Supabase ダッシュボードの SQL Editor で、リクエストに含まれる userId を取得する関数を作成します：
-
-<img src="/img/assets/create-get-user-id-function.webp" alt="Create get user ID function" />
-
-画像で使用されているコードは次の通りです：
-
-```sql
-create or replace function auth.user_id() returns text as $$
-  select nullif(current_setting('request.jwt.claims', true)::json->>'userId', '')::text;
-$$ language sql stable;
-```
-
-このコードが示すように、Supabase では `request.jwt.claims` を呼び出すことで生成した JWT のペイロードを取得できます。ペイロード内の `userId` フィールドが設定した値です。
-
-この関数により、Supabase は現在データベースへアクセスしているユーザーを特定できます。
-
-### Row-Level Security ポリシーの作成 \{#create-row-level-security-policy}
-
-次に、posts テーブルの `user_id` フィールドに基づいて、各ユーザーが自分自身の投稿データのみアクセスできるように Row-Level Security ポリシーを作成します。
-
-1. Supabase ダッシュボードの Table Editor ページで posts テーブルを選択します。
-2. テーブル上部の「Add RLS Policy」をクリックします。
-3. 表示されたウィンドウで「Create policy」をクリックします。
-4. Policy Name を入力し、SELECT Policy コマンドを選択します。
-5. 下記コードの `using` ブロックに次を入力します：
-
-```sql
-auth.user_id() = user_id
-```
-
-<img src="/img/assets/create-rls-policy.webp" alt="Create RLS policy" />
-
-このようなポリシーを活用することで、Supabase 内でのデータアクセス制御が実現できます。
-
-実際のアプリケーションでは、データの挿入や更新などユーザーの操作を制限するためにさまざまなポリシーを作成しますが、この記事では割愛します。Row-Level Security (RLS) についてさらに詳しくは [Secure your data using Postgres Row Level Security](https://supabase.com/docs/guides/database/postgres/row-level-security) を参照してください。
-
-### Logto との基本的な統合プロセス \{#basic-integration-process-with-logto}
-
-前述の通り、Supabase はアクセス制御に RLS を利用しているため、Logto（または他の認証サービス）との統合の鍵は、認可されたユーザーのユーザー ID を取得し、それを Supabase へ送信することです。全体の流れは下図の通りです：
+Supabase の [サードパーティ認証 (Third-Party Auth)（カスタム OIDC）](https://supabase.com/docs/guides/auth/third-party/custom-oidc) を使うと、ユーザーは Logto でサインインし、アプリは Logto の JWT アクセス トークン (Access tokens) を Supabase に直接送信します。Supabase は Logto の OIDC discovery エンドポイントと JWKS エンドポイントを使って各トークンを検証し、その後、Postgres の行レベルセキュリティ (RLS) ポリシーを適用します。2 つ目の JWT を発行するカスタムバックエンドや、`auth.users` に一致する行は必要ありません。
 
 ```mermaid
 sequenceDiagram
-	Participant U as エンドユーザー
-	Participant Logto
-	Participant B as アプリバックエンドサービス
-	Participant Supabase
+  participant App as アプリ（ブラウザー / モバイル）
+  participant Logto as Logto（OIDC IdP）
+  participant SB as Supabase（Data API / RLS）
 
-	U->>Logto: Logto でサインイン
-	Logto-->>U: `access_token`
-	U->>B: `access_token` でデータリクエスト
-	B->>B: `access_token` から `user_id` を取得
-	B->>B: `user_id` と `Supabase JWT secret` で jwt を生成
-	B->>Supabase: jwt でデータリクエスト
-	Supabase-->>B: データを返却
-	B-->>U: データを返却
+  App->>Logto: サインインして API リソースのトークンをリクエスト
+  Logto-->>App: JWT アクセス トークン (Access token)（sub、iss、role="authenticated"）
+  App->>SB: supabase-js 経由でクエリ（apikey + Bearer JWT）
+  SB->>Logto: OIDC discovery と JWKS 経由で署名を検証（キャッシュ済み）
+  SB-->>App: RLS（auth.jwt()->>'sub'）を適用して行を返す
 ```
 
-次に、このプロセス図に基づいて Logto と Supabase の統合方法を説明します。
+## 適切なインテグレーションを選択する \{#choose-the-right-integration}
 
-## Logto 統合 \{#logto-integration}
+<SupabaseIntegrationComparison />
 
-Logto はさまざまなフレームワークやプログラミング言語向けの統合ガイドを提供しています。
+このガイドでは、ユーザーが自分の投稿を作成して読み取る **サードパーティ認証 (Third-Party Auth)（カスタム OIDC）** の方法を説明します。既存のサードパーティ認証 (Third-Party Auth) の設定を使用する場合や、環境に制約がある場合は、該当するセクションに進んでください：
 
-これらのフレームワークや言語で構築されたアプリは、一般的にネイティブアプリ、SPA（シングルページアプリ）、従来型 Web アプリ、M2M（マシン間通信）アプリなどのカテゴリに分類されます。利用している技術スタックに応じて [Logto クイックスタート](/quick-starts) ページから Logto をアプリケーションに統合できます。その後、アプリケーションの種類に応じて下記の手順に従って Logto をプロジェクトに統合してください。
+- 既存のポリシーが `auth.user_id()` を呼び出している場合 -> [既存の `auth.user_id()` ポリシーを移行する](#migrate-existing-policies)
+- Logto Cloud Free の本番テナント、またはローカルの Supabase CLI を使用する場合 -> [インポートした ES256 署名キーを使用する](#use-an-imported-signing-key)
 
-### ネイティブアプリまたは SPA \{#native-app-or-spa}
+## 前提条件 \{#prerequisites}
 
-ネイティブアプリと SPA はどちらも端末上で動作し、ログイン後に取得した認証情報（アクセス トークン）は端末内に保存されます。
+- Supabase Cloud プロジェクト。Supabase ではサードパーティ認証 (Third-Party Auth) の使用量が Supabase Auth とは別にカウントされます。現在のプランの利用枠については、[Supabase の料金](https://supabase.com/pricing) を参照してください。
+- **API リソース** と **カスタム JWT** を利用できる Logto テナント（[Logto OSS](/logto-oss)、[Logto Cloud 開発テナント](/logto-cloud/tenant-settings#development)、または Cloud Pro 以上の本番テナント）。Cloud Free の本番テナント、またはローカルの Supabase CLI で開発する場合は、[インポートした ES256 署名キーを使用してください](#use-an-imported-signing-key)。
+- Logto SDK と統合されたアプリ。このガイドでは [Vanilla JS クイックスタート](/quick-starts/vanilla-js)（`@logto/browser`）を使用しますが、同じ方法を任意の Logto SDK に適用できます。
 
-そのため、アプリを Supabase と統合する際は、各ユーザーの端末で機密情報（Supabase JWT シークレットなど）を公開できないため、バックエンドサービスを介して Supabase とやり取りする必要があります。
+## ステップ 1：Logto を設定する \{#logto-integration}
 
-ここでは、React と Express で SPA を構築していると仮定します。[Logto React SDK ガイド](/quick-starts/react) に従ってアプリケーションへ Logto を統合済み（[react サンプル](https://github.com/logto-io/js/tree/master/packages/react-sample) のコードも参照可能）であり、さらに [アクセス トークンの検証](/authorization/validate-access-tokens) ガイドに従ってバックエンドサーバーに Logto アクセス トークンの検証も追加済みとします。
+### API リソースを作成する \{#create-an-api-resource}
 
-次に、Logto から取得したアクセス トークンを使ってバックエンドサーバーへユーザーデータをリクエストします：
+1. <CloudLink to="/api-resources">Console > API リソース</CloudLink> に移動し、新しい API
+   リソースを作成します。
+2. `https://api.example.com/supabase` のような、一意の URI 識別子を設定します。
 
-```jsx
-import { useLogto } from '@logto/react';
-import { useState, useEffect } from 'react';
-import PostList from './PostList';
+**なぜこれが必要ですか？** リソースインジケーター (Resource indicator) がない場合、Logto は Supabase が検証できない不透明トークン (Opaque token) を発行します。この識別子はトークンの `aud` クレームに含まれる論理 URI であり、アクセス可能な URL である必要も、Supabase プロジェクトの URL と一致する必要もありません。
 
-const endpoint = '<https://www.mysite.com/api/posts>';
-const resource = '<https://www.mysite.com/api>';
+### カスタム JWT で Postgres の `role` クレームを追加する \{#add-the-postgres-role-claim-with-custom-jwt}
 
-function PostPage() {
-  const { isAuthenticated, getAccessToken } = useLogto();
-  const [posts, setPosts] = useState();
+1. <CloudLink to="/customize-jwt">Console > カスタム JWT</CloudLink> に移動し、**ユーザーアクセス
+   トークン (User access token)** を選択して、**カスタムクレームを追加**
+   をクリックします（[カスタムアクセス トークン (Access token)
+   スクリプトを作成する](/developers/custom-token-claims/create-script) を参照）。
+2. Supabase API リソースに対してのみ `role` クレームを追加します。スクリプトがすでにある場合は、この条件を統合し、既存のクレームを保持してください：
 
-  useEffect(() => {
-    const fetchPosts = async () => {
-      const response = await fetch(endpoint, {
-        headers: {
-          Authorization: `Bearer ${await getAccessToken(resource)}`,
-        },
-      });
-      setPosts(response.json());
-    };
-
-    if (isAuthenticated) {
-      void fetchPosts();
-    }
-  }, [isAuthenticated, getAccessToken]);
-
-  return <PostList posts={posts} />;
-}
-
-export default PostPage;
-```
-
-バックエンドサーバーでは、ミドルウェアを使ってアクセス トークンからログイン中ユーザーの ID を抽出しています：
-
-```jsx
-// auth-middleware.ts
-import { createRemoteJWKSet, jwtVerify } from 'jose';
-
-//...
-
-export const verifyAuthFromRequest = async (ctx, next) => {
-  // トークンを抽出
-  const token = extractBearerTokenFromHeaders(ctx.request.headers);
-
-  const { payload } = await jwtVerify(
-    token, // リクエストヘッダーから抽出した生の Bearer Token
-    createRemoteJWKSet(new URL('https://<your-logto-domain>/oidc/jwks')), // Logto サーバーから取得した jwks_uri で jwks を生成
-    {
-      // トークンの発行者（Logto サーバーで発行されたもの）
-      issuer: 'https://<your-logto-domain>/oidc',
-      // トークンのオーディエンス（現在の API のリソースインジケーター）
-      audience: '<your request listener resource indicator>',
-    }
-  );
-
-  // RBAC を利用している場合
-  assert(payload.scope.includes('some_scope'));
-
-  // カスタムペイロードロジック
-  ctx.auth = {
-    userId: payload.sub,
-  };
-
-  return next();
+```js
+const getCustomJwtClaims = async ({ token }) => {
+  return token.aud === 'https://api.example.com/supabase' ? { role: 'authenticated' } : {};
 };
 ```
 
-ここで、上記で説明した `getSupabaseClient` を使い、Supabase へのリクエストで使用する JWT に `userId` を付与できます。あるいは、Supabase とやり取りするリクエスト用に Supabase クライアントを作成するミドルウェアを作成しても構いません：
+**なぜ `role: 'authenticated'` を挿入するのですか？** Supabase はすべての Data API、Storage、Realtime リクエストで、JWT の `role` クレームを Postgres のデータベースロールにマッピングします。`role: 'authenticated'` がない場合、有効な Logto JWT であっても `anon` ロールとして実行され、すべての `to authenticated` RLS ポリシーで失敗します。
 
-```jsx
-export const withSupabaseClient = async (ctx, next) => {
-  ctx.supabase = getSupabaseClient(ctx.auth.userId);
+:::note
+エンドユーザーが Supabase にアクセスする場合は、**ユーザーアクセス トークン (User access token)** を使用してください。カスタム JWT がサポートするのはユーザーおよびマシン間通信 (Machine-to-machine) のアクセス トークン (Access tokens) であり、ID トークン (ID tokens) ではありません。マシン間通信 (Machine-to-machine) のアクセス トークン (Access token) では、`sub` はユーザーではなくアプリケーションを識別します。
+:::
 
-  return next();
-};
+## ステップ 2：Supabase のサードパーティ認証 (Third-Party Auth) に Logto を追加する \{#configure-third-party-auth}
+
+1. Supabase Dashboard で、**Authentication > Sign In / Providers > Third-Party Auth > Add provider > Custom OIDC** に移動します。
+2. **Issuer URL** に `https://<your-logto-domain>/oidc` を設定して保存します。
+
+アプリのサインインに使用している Logto ドメインを正確に指定し、末尾にスラッシュ (`/`) を付けないでください。URL がトークンの `iss` クレームとバイト単位で一致する必要があります。
+
+Supabase Cloud は Logto のデフォルトの **ES384**（EC P-384）署名、RFC 9068 の `at+jwt` トークンタイプ、およびカスタム `aud` クレームを標準で受け入れます。Logto の署名アルゴリズムを RS256 に変更する必要はありません。
+
+## ステップ 3：テーブルと RLS ポリシーを作成する \{#create-row-level-security-policy}
+
+Logto のユーザー ID は UUID ではなく短い文字列です。Supabase に組み込まれている `auth.uid()` は `sub` を `uuid` にキャストするため、UUID 以外のサブジェクトでは失敗します。`user_id` は `text` として保存し、ポリシー内では `(select auth.jwt()->>'sub')` を直接読み取ってください。
+
+Supabase SQL Editor で次の SQL を実行します：
+
+```sql
+create table public.posts (
+  id bigint generated always as identity primary key,
+  -- 新しい行に現在の Logto ユーザーを自動的に割り当てる
+  user_id text not null default (auth.jwt()->>'sub'),
+  title text not null
+);
+
+create index posts_user_id_idx on public.posts (user_id);
+
+alter table public.posts enable row level security;
+
+-- プロジェクトの作成時に「新しいテーブルへの API アクセスを自動的に許可する」が無効だった場合に必要
+grant select, insert on public.posts to authenticated;
+
+create policy "Read own posts" on public.posts
+  for select to authenticated
+  using ((select auth.jwt()->>'sub') = user_id);
+
+create policy "Create own posts" on public.posts
+  for insert to authenticated
+  with check ((select auth.jwt()->>'sub') = user_id);
 ```
 
-その後の処理フローでは、`ctx.supabase` を直接呼び出して Supabase とやり取りできます：
+このスキーマの主なポイント：
 
-```jsx
-const fetchPosts = async (ctx) => {
-  const { data } = await ctx.supabase.from('posts').select('*');
+- **`grant` と RLS：** Postgres の grant はテーブルレベルの操作を許可し、[行レベルセキュリティ (RLS)](https://supabase.com/docs/guides/database/postgres/row-level-security) は各ユーザーが操作できる行を制限します。Supabase プロジェクトの作成時に **新しいテーブルへの API アクセスを自動的に許可する** のチェックを外した場合、RLS ポリシーがあっても `grant` を省略すると権限エラーが発生します。
+- **`(select auth.jwt()->>'sub')`：** クレームの参照を `select` でラップすると、Postgres は行ごとに値を再評価する代わりに、`InitPlan` を使ってステートメントごとに 1 回値をキャッシュできます。
+- **`default` と `with check`：** カラムのデフォルト値は挿入時に `user_id` を自動入力し、`with check` は呼び出し元が別のユーザーの `user_id` を偽装するのを防ぎます。アプリで行の編集や削除をサポートする場合は、対応する `grant update, delete` ステートメントと `for update` / `for delete` ポリシーを追加してください。
 
-  return data;
-};
+### 他の認証プロバイダーとプロジェクトを共有する場合は発行者で制限する \{#restrict-by-issuer}
+
+Supabase プロジェクトで Supabase Auth や他のサードパーティ認証 (Third-Party Auth) プロバイダーも使用している場合、異なる発行者の 2 人のユーザーが同じ `sub` 値を持つ可能性があります。Logto 専用のテーブルには、発行者のチェックと所有権ポリシーの両方を通過する必要がある **制限ポリシー** を追加します。登録した URL と完全に一致する発行者に置き換えてください（末尾にスラッシュは付けません）：
+
+```sql
+create policy "Require the Logto issuer" on public.posts
+  as restrictive
+  for all to authenticated
+  using ((select auth.jwt()->>'iss') = 'https://<your-logto-domain>/oidc')
+  with check ((select auth.jwt()->>'iss') = 'https://<your-logto-domain>/oidc');
 ```
 
-このコードでは、Supabase は事前に設定したポリシーに基づき、現在のユーザーに属する投稿データのみ返します。
+## ステップ 4：Supabase クライアントを接続して検証する \{#connect-the-supabase-client}
 
-### 従来型 Web アプリ \{#traditional-web-app}
+アプリに `@supabase/supabase-js` をインストールし、Supabase Dashboard の **Project Settings > Data API** から **Project URL** を、**Project Settings > API Keys** から **publishable key**（`sb_publishable_...`）をコピーします。
 
-従来型 Web アプリとネイティブアプリや SPA との主な違いは、従来型 Web アプリはページのレンダリングや更新をすべて Web サーバー上で行う点です。そのため、ユーザーの認証情報は Web サーバーで直接管理されます（ネイティブアプリや SPA では端末側に保存）。
+API リソースを `LogtoClient` に追加し、`createClient` に `accessToken` コールバックを渡します：
 
-Supabase で従来型 Web アプリと Logto を統合する場合、バックエンドから直接ログイン中ユーザーの ID を取得できます。
-
-Next.js プロジェクトを例にすると、[Next.js SDK ガイド](/quick-starts/next-app-router) に従って Logto を統合した後、Logto SDK を使ってユーザー情報を取得し、Supabase とのやり取り用 JWT を構築できます。
-
-```jsx
-import { getLogtoContext } from '@logto/next-server-actions';
-import { logtoConfig } from '@/logto';
-import { getSupabaseClient } from '@/utils';
-import PostList from './PostList';
-
-export default async function PostPage() {
-  const { cliams } = await getLogtoContext(logtoConfig);
-
-  // `cliams` の `sub` 値がユーザー ID
-  const supabase = getSupabaseClient(cliams.sub);
-
-  const { data: posts } = await supabase.from('posts').select('*');
-
-  return <PostList posts={posts} />;
-}
-```
-
-### マシン間通信アプリ \{#machine-to-machine-app}
-
-マシン間通信 (M2M) は、アプリがリソースサーバーと直接通信する必要がある場合（例：静的サービスが毎日投稿を取得するなど）によく利用されます。
-
-マシン間通信アプリの認証には [Machine-to-machine: Logto で認証](/quick-starts/m2m) ガイドを利用できます。Supabase とマシン間通信アプリの統合は、ネイティブアプリや SPA（「[ネイティブアプリまたは SPA](#native-app-or-spa)」セクション参照）と同様です。Logto からアクセス トークンを取得し、保護されたバックエンド API で検証します。
-
-ただし注意点として、ネイティブアプリや SPA は通常エンドユーザー向けであるため、取得したユーザー ID はユーザー自身を表します。一方、マシン間通信アプリのアクセス トークンはアプリケーション自体を表し、トークンペイロードの `sub` フィールドは M2M アプリのクライアント ID であり、特定のユーザーではありません。したがって、開発時にはどのデータが M2M アプリ向けかを区別することが重要です。
-
-さらに、特定の M2M アプリが Supabase へサービス全体を代表して RLS 制限を回避してアクセスしたい場合は、Supabase の `service_role` シークレットを使って Supabase クライアントを作成できます。これは、個々のユーザー向けに設定された Row-Level Security ポリシーに制限されず、すべてのデータへアクセスする必要がある管理や自動化タスクを実行したい場合に便利です。
-
-`service_role` シークレットは JWT シークレットと同じページで確認できます：
-
-<img src="/img/assets/service-role-secret.webp" alt="Service role secret" />
-
-Supabase クライアントを作成する際に `service_role` シークレットを使用すると、このクライアントはデータベース内のすべてのデータへアクセスできます：
-
-```jsx
+```ts
+import LogtoClient from '@logto/browser';
 import { createClient } from '@supabase/supabase-js';
 
-// ...
-const SUPABASE_SERVICE_ROLE_SCRET = process.env.SUPABASE_SERVICE_ROLE_SCRET;
+const resource = 'https://api.example.com/supabase';
 
-const client = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_SCRET, {
-  // ...options
+const logtoClient = new LogtoClient({
+  endpoint: 'https://<your-logto-domain>',
+  appId: '<your-logto-app-id>',
+  // このリソースをリクエストすると、Logto は不透明トークン (Opaque token) ではなく JWT アクセス トークン (Access token) を発行します。
+  // `resources` を追加する前にサインインしたユーザーは、一度サインアウトして再度サインインする必要があります。
+  resources: [resource],
+});
+
+const supabase = createClient('https://<project-ref>.supabase.co', 'sb_publishable_...', {
+  // Supabase は初期化時（Realtime 用）と各リクエストの前に、このコールバックを呼び出します。
+  // isAuthenticated() で確認することで、サインイン前のエラーを回避できます。
+  accessToken: async () => {
+    if (!(await logtoClient.isAuthenticated())) {
+      return null;
+    }
+
+    return (await logtoClient.getAccessToken(resource)) ?? null;
+  },
 });
 ```
+
+クライアントでは次の点に注意してください：
+
+- **静的ヘッダーではなく `accessToken` を使用する：** `accessToken` コールバックを渡すと、Logto SDK が期限切れトークンを自動的に更新します。静的な `global.headers.Authorization` ヘッダーは設定しないでください。
+- **`supabase.auth.*` は無効：** `accessToken` が設定されている場合、認証 (Authentication) は Logto が管理し、`supabase.auth.*` メソッドを呼び出すとエラーが発生します。
+- **サーバーサイドおよび M2M アクセス：** RLS をバイパスする必要がある信頼されたバックエンドジョブや[マシン間通信 (Machine-to-machine) サービス](/quick-starts/m2m)では、バックエンドで呼び出し元を検証し（たとえば Logto の M2M アクセス トークン (Access token) を検証）、従来の `service_role` キーの代わりに **secret key**（`sb_secret_...`、**Project Settings > API Keys** から取得）を使用したサーバー専用の別の Supabase クライアントを使用します。secret key をブラウザーに公開しないでください。
+
+### 設定を検証する \{#verify-your-setup}
+
+Logto のサインインコールバックを処理した後、投稿を挿入して表示可能な行をクエリします：
+
+```ts
+await supabase.from('posts').insert({ title: 'My first post' }).throwOnError();
+
+const { data: posts } = await supabase.from('posts').select('*').throwOnError();
+console.log(posts);
+// [{ id: 1, user_id: '<your-logto-user-id>', title: 'My first post' }]
+```
+
+ユーザー間の分離を検証するには：
+
+1. 2 人目の Logto ユーザーとしてサインインし、`select` クエリのみを実行します。結果は `[]` になるはずです。
+2. `supabase.from('posts').insert({ title: 'Spoofed', user_id: '<first-user-id>' })` を実行してみます。RLS 違反で失敗するはずです。
+
+検証中にリクエストが失敗した場合は、次の一般的な原因を確認してください：
+
+- **`permission denied for table posts`：** `grant select, insert on public.posts to authenticated;` ステートメントを実行していないか、カスタム JWT スクリプトで `role: 'authenticated'` を追加していないため、リクエストが `anon` にフォールバックしています。
+- **`401` または無効な JWT：** Supabase の発行者 URL に末尾のスラッシュがなく、Logto ドメインと一致していることを確認してください。また、`LogtoClient` に `resources` を追加した**後**にサインインしたことを確認し、不透明トークン (Opaque token) が送信されていないことを確かめてください。
+
+## 既存の `auth.user_id()` ポリシーを移行する \{#migrate-existing-policies}
+
+以前のインテグレーションで `userId` クレームを含むカスタム JWT に署名し、カスタムの `auth.user_id()` または `public.user_id()` ヘルパーを使用している場合は、ポリシー内のヘルパー呼び出しを `auth.jwt()` に直接置き換えてください。既存のポリシー名を指定します：
+
+```sql
+alter policy "Users can view own posts" on public.posts
+  using ((select auth.jwt()->>'userId') = user_id);
+```
+
+`with check` 式と SQL マイグレーションファイルも更新してください。管理対象の `auth` スキーマから関数を削除したり、`public` に再作成したりする必要はありません。`auth.jwt()` を直接読み取ることで、PostgREST RPC 経由でヘルパー関数が公開されるのを防ぎ、Supabase Security Advisor の `0011_function_search_path_mutable` 警告も回避できます。
+
+共有している従来の HS256 JWT シークレットをダウンタイムなしで廃止するには：
+
+1. テーブル内の既存の `userId` 値が Logto の `sub` 値と一致することを確認します。
+2. Supabase でサードパーティ認証 (Third-Party Auth) を有効にし、一時的に両方のクレームをポリシーで受け入れます：`(select coalesce(auth.jwt()->>'sub', auth.jwt()->>'userId')) = user_id`。
+3. publishable key（`sb_publishable_...`）を使う `accessToken` クライアントを展開します。従来のトークンの期限が切れたら、ポリシーを `(select auth.jwt()->>'sub') = user_id` に厳格化し、従来のキー（`anon` と HS256 JWT シークレット）を無効にします。
+
+## インポートした ES256 署名キーを使用する \{#use-an-imported-signing-key}
+
+Logto Cloud Free の本番テナント（カスタム JWT を利用できない環境）を使用している場合や、Supabase CLI を使ってローカル開発している場合（`config.toml` は現在カスタム OIDC をサポートしていません）、バックエンドで Supabase にインポートしたキーを使って署名した、有効期間の短い ES256 JWT を発行できます。
+
+1. Supabase CLI で ES256 キーペアを生成します。秘密 JWK はサーバー上に保管してバージョン管理から除外し、開発環境と本番環境で別々のキーを使用します：
+
+   ```bash
+   supabase gen signing-key --algorithm ES256
+   ```
+
+2. Supabase にキーを登録します：
+
+   - **Supabase Cloud：** **Project Settings > JWT Signing Keys** に移動し、**単一の秘密 JWK オブジェクト**（配列でラップしない）をインポートして新しい standby key を作成し、**Rotate key** をクリックして有効にします。standby key はローテーションされるまで検証に使用できません。
+   - **ローカルの Supabase CLI：** JWK を **JSON 配列**でラップし（例：`supabase/signing_key.json`）、`supabase/config.toml` の `[auth]` の下に `signing_keys_path = "./signing_key.json"` を追加します（パスは `supabase/` からの相対パスです）。その後、`supabase stop && supabase start` でスタックを再起動します。
+
+3. 認証済みバックエンドで、サーバーセッションから検証済みの Logto ユーザー ID を読み取り、ヘッダーに `alg: 'ES256'`、キーの `kid`、`typ: 'JWT'` を含む有効期間の短い JWT を発行します：
+
+   ```ts
+   import { importJWK, SignJWT } from 'jose';
+
+   const privateJwk = JSON.parse(process.env.SUPABASE_SIGNING_JWK!);
+   const signingKey = await importJWK(privateJwk, 'ES256');
+
+   export async function mintSupabaseToken(logtoUserId: string) {
+     return new SignJWT({
+       sub: logtoUserId,
+       role: 'authenticated',
+     })
+       .setProtectedHeader({ alg: 'ES256', kid: privateJwk.kid, typ: 'JWT' })
+       .setIssuedAt()
+       .setExpirationTime('5m')
+       .sign(signingKey);
+   }
+   ```
+
+4. クライアントで publishable key を使って Supabase を初期化し、`accessToken` コールバック内でバックエンドから新しいトークンを取得します。上記の `auth.jwt()->>'sub'` RLS ポリシーを再利用してください。`iss` の制限ポリシーを適用する場合は、`SignJWT` で `.setIssuer(...)` を設定し、その値と完全に一致する発行者をポリシーに指定します。
+
+## 関連リソース \{#related-resources}
+
+<Url href="/quick-starts/supabase-auth-custom-provider">
+  Supabase Auth で Logto をカスタム OIDC プロバイダーとして使用する
+</Url>

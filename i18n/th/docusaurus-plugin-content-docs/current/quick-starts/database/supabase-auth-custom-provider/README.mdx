@@ -1,0 +1,207 @@
+---
+slug: /quick-starts/supabase-auth-custom-provider
+sidebar_label: Supabase Auth (ผู้ให้บริการแบบกำหนดเอง)
+description: เชื่อมต่อ Logto เป็นผู้ให้บริการข้อมูลระบุตัวตน OIDC ต้นทางภายใน Supabase Auth
+sidebar_custom_props:
+  description: ใช้ Logto เป็นผู้ให้บริการ OIDC แบบกำหนดเองภายใน Supabase Auth
+  logoFilename: 'supabase.svg'
+---
+
+import SupabaseIntegrationComparison from '../../fragments/_supabase-integration-comparison.mdx';
+
+# ใช้ Logto เป็นผู้ให้บริการ OIDC แบบกำหนดเองใน Supabase Auth
+
+:::tip ต้องการใช้ Logto สำหรับการยืนยันตัวตน และใช้ Supabase เป็นฐานข้อมูลใช่ไหม?
+สำหรับแอปส่วนใหญ่ โดยเฉพาะโปรเจกต์ใหม่ ให้ใช้ **[Supabase Third-Party Auth](/quick-starts/supabase)** แทน Logto จะจัดการการยืนยันตัวตนและเซสชันโดยตรง ส่วน Supabase จะทำหน้าที่เป็นฐานข้อมูล โดยไม่สร้างข้อมูลผู้ใช้ซ้ำใน `auth.users`
+:::
+
+เมื่อใช้ [ผู้ให้บริการ OAuth/OIDC แบบกำหนดเอง](https://supabase.com/docs/guides/auth/custom-oauth-providers) ของ Supabase Auth คุณสามารถเชื่อมต่อ Logto เป็นผู้ให้บริการข้อมูลระบุตัวตน OIDC ต้นทางได้ เช่นเดียวกับการเพิ่ม Microsoft Entra ID หรือ Okta เป็นตัวเลือกการลงชื่อเข้าใช้ ใช้วิธีนี้เมื่อแอปของคุณใช้งาน Supabase Auth อยู่แล้ว และจำเป็นต้องผสานรวมกับระบบนิเวศที่ขับเคลื่อนด้วย Logto (หรือเพิ่ม Logto เป็นตัวเลือกควบคู่กับวิธีลงชื่อเข้าใช้ที่มีอยู่) โดยยังคงใช้เซสชัน Supabase Auth, `auth.users` และนโยบาย Row Level Security (RLS) ของ `auth.uid()` ตามเดิม โดยไม่ต้องติดตั้ง SDK ของ Logto
+
+```mermaid
+sequenceDiagram
+  participant App as แอปของคุณ
+  participant SB as Supabase Auth
+  participant Logto as Logto (ผู้ให้บริการข้อมูลระบุตัวตน OIDC)
+  participant DB as Supabase Data API (RLS)
+
+  App->>SB: signInWithOAuth({ provider: 'custom:logto' })
+  SB-->>App: เปลี่ยนเส้นทางไปยัง Logto /oidc/auth (PKCE)
+  App->>Logto: ผู้ใช้ลงชื่อเข้าใช้
+  Logto-->>SB: รหัสการอนุญาต -> /auth/v1/callback
+  SB->>Logto: แลกรหัสและตรวจสอบลายเซ็นโทเค็น ID ES384 ผ่าน JWKS
+  SB-->>App: เปลี่ยนเส้นทางกลับพร้อมรหัส -> เซสชัน Supabase (UUID ของ auth.users)
+  App->>DB: ส่งคำขอด้วย JWT ของ Supabase -> บังคับใช้นโยบาย RLS ของ auth.uid()
+```
+
+## เลือกการผสานรวมที่เหมาะสม \{#choose-the-right-integration}
+
+<SupabaseIntegrationComparison />
+
+คู่มือนี้จะแนะนำขั้นตอนการใช้ **ผู้ให้บริการแบบกำหนดเองของ Supabase Auth (ค้นหา OIDC อัตโนมัติ)**
+
+## ข้อกำหนดเบื้องต้น \{#prerequisites}
+
+- โปรเจกต์ Supabase Cloud
+- เทนแนนต์ Logto ([Logto Cloud](https://cloud.logto.io) หรือ [Logto OSS](/logto-oss)) ใช้ได้กับทุกแพ็กเกจ รวมถึงเทนแนนต์ใช้งานจริงของ Logto Cloud Free โดยไม่ต้องมีทรัพยากร API หรือ Custom JWT
+- ติดตั้ง `@supabase/supabase-js` ในแอปของคุณแล้ว การผสานรวมนี้ **ไม่จำเป็นต้องใช้** SDK ของ Logto
+
+## ขั้นตอนที่ 1: กำหนดค่า Logto \{#configure-logto}
+
+### สร้างแอปพลิเคชันเว็บแบบดั้งเดิม \{#create-a-traditional-web-application}
+
+1. ไปที่ <CloudLink to="/applications">คอนโซล > แอปพลิเคชัน</CloudLink> คลิก **สร้างแอปพลิเคชัน** เลือก **สร้างแอปโดยไม่ใช้เฟรมเวิร์ก** แล้วเลือก **เว็บแบบดั้งเดิม**
+   - ใช้แอป **เว็บแบบดั้งเดิม** แบบบุคคลที่หนึ่ง เมื่อ Logto เป็นระบบข้อมูลระบุตัวตนของคุณเอง เพื่อไม่ให้ผู้ใช้เห็นหน้าขอความยินยอมเพิ่มเติม สร้าง [แอปบุคคลที่สาม](/integrate-logto/third-party-applications) เฉพาะเมื่อต้องการแสดงหน้าขอความยินยอมแก่แอปภายนอก
+2. เพิ่ม URL สำหรับ callback ของ Supabase Auth ใน **URI สำหรับเปลี่ยนเส้นทาง**:
+
+```text
+https://<project-ref>.supabase.co/auth/v1/callback
+```
+
+3. บันทึกแอปพลิเคชัน แล้วคัดลอก **App ID**, **App secret** และ **Issuer URL** (`https://<your-logto-domain>/oidc`)
+
+Supabase Auth ตรวจสอบลายเซ็นโทเค็น ID แบบ **ES384** (EC P-384) ซึ่งเป็นค่าเริ่มต้นของ Logto ได้ทันที คุณไม่จำเป็นต้องเปลี่ยนคีย์ลงนามของ Logto เป็น RS256
+
+### ตั้งค่า `updated_at` ให้ใช้หน่วยวินาทีสำหรับขอบเขต `profile` \{#configure-updated-at-unit}
+
+เมื่อขอขอบเขต `profile` (`openid profile email`) Supabase Auth คาดหวังให้เคลม OIDC `updated_at` เป็นเวลา Unix 10 หลักในหน่วย **วินาที** (ตาม OpenID Connect Core §5.1) หาก Logto ส่งค่าประทับเวลา 13 หลักในหน่วยมิลลิวินาที การลงชื่อเข้าใช้จะล้มเหลวด้วยข้อผิดพลาด `500 Database error saving new user` (`Time.MarshalJSON: year outside of range [0,9999]` ในบันทึกของ Supabase Auth)
+
+- **เทนแนนต์ Logto ใหม่** จะส่ง `updated_at` ในหน่วยวินาทีเป็นค่าเริ่มต้น คุณจึงขอ `openid profile email` ได้โดยไม่ต้องตั้งค่าเพิ่มเติม
+- **เทนแนนต์ Logto ที่มีอยู่แล้ว** จะยังใช้หน่วยมิลลิวินาทีเป็นค่าเริ่มต้นเพื่อให้ทำงานย้อนหลังได้ ก่อนขอ `profile` ให้เปิดใช้หน่วยวินาทีสำหรับเทนแนนต์ของคุณ:
+  1. ไปที่ <CloudLink to="/tenant-settings/oidc-configs">คอนโซล > การตั้งค่าเทนแนนต์ > การกำหนดค่า OIDC</CloudLink>
+  2. ในส่วน **การปฏิบัติตามข้อกำหนด OIDC** ให้เปิด **ส่ง `updated_at` ในหน่วยวินาที** แล้วบันทึก (คุณสามารถเรียก Management API `PATCH /api/configs/oidc-conformance` พร้อม `{ "updatedAtInSeconds": true }` ได้เช่นกัน)
+
+:::caution
+**ส่ง `updated_at` ในหน่วยวินาที** มีผลกับ **ทั้งเทนแนนต์**: โทเค็น ID ของแอปพลิเคชัน OIDC ทุกแอปและการตอบกลับ UserInfo จาก `/oidc/me` รวมถึงแอปพลิเคชัน SAML ที่แมป `updated_at` ก่อนเปิดใช้ตัวเลือกนี้กับเทนแนนต์ที่มีอยู่แล้ว ให้ตรวจสอบว่าไม่มีแอปหรือ SDK อื่นในเทนแนนต์ที่อ่าน `updated_at` เป็นหน่วยมิลลิวินาที เคลมที่กำหนดเองของ Logto `created_at` ยังคงใช้หน่วยมิลลิวินาที
+
+หากใช้ [Supabase Third-Party Auth](/quick-starts/supabase) แทน โฟลว์ดังกล่าวจะใช้โทเค็นการเข้าถึงและไม่ขึ้นกับการตั้งค่านี้
+:::
+
+**หากเทนแนนต์เดิมของคุณต้องใช้หน่วยมิลลิวินาทีต่อไป:** ให้ละ `profile` และตั้งค่าขอบเขตเป็น **`openid email`** ทั้งใน Supabase และ `signInWithOAuth` การลงชื่อเข้าใช้, `email`, `email_verified` และ `user_metadata.sub` จะทำงานตามปกติ แต่เคลม `profile` มาตรฐาน (เช่น `name`, `username`, `picture`, `preferred_username`, `given_name`, `family_name`, `nickname` และ `locale`) จะไม่ซิงก์ไปยัง `auth.users`
+
+## ขั้นตอนที่ 2: เพิ่ม Logto เป็นผู้ให้บริการแบบกำหนดเองใน Supabase \{#add-custom-provider-in-supabase}
+
+1. ใน Supabase Dashboard ไปที่ **Authentication > Sign In / Providers > Custom Providers > New Provider**
+2. เลือก **ค้นหาอัตโนมัติ (OIDC)** เป็นวิธีกำหนดค่า
+3. กำหนดค่าฟิลด์ของผู้ให้บริการ:
+   - **Identifier**: ต้องขึ้นต้นด้วย `custom:` เช่น `custom:logto`
+   - **Name**: ชื่อที่แสดง เช่น `Logto`
+   - **Client ID**: App ID ของ Logto
+   - **Client Secret**: App secret ของ Logto
+   - **Issuer URL**: `https://<your-logto-domain>/oidc` (**ไม่มีเครื่องหมายทับต่อท้าย**)
+   - **Scopes**: `openid profile email` (หรือ `openid email` หากเทนแนนต์ Logto เดิมของคุณยังใช้ `updated_at` ในหน่วยมิลลิวินาที)
+4. คลิก **สร้างและเปิดใช้ผู้ให้บริการ**
+5. ไปที่ **Authentication > URL Configuration > Redirect URLs** แล้วเพิ่ม URL callback ที่แอปของคุณจะเปลี่ยนเส้นทางไปหลังลงชื่อเข้าใช้ (เช่น `http://localhost:3000/**` ระหว่างการพัฒนาในเครื่อง หรือ URL callback สำหรับใช้งานจริงของคุณ)
+
+## ขั้นตอนที่ 3: ลงชื่อเข้าใช้ด้วย Supabase Auth \{#sign-in-with-supabase-auth}
+
+คัดลอก **Project URL** จาก **Project Settings > Data API** และ **publishable key** (`sb_publishable_...`) จาก **Project Settings > API Keys**
+
+สร้างไคลเอนต์ Supabase มาตรฐาน **โดยไม่ใช้** callback `accessToken` แล้วเริ่มการลงชื่อเข้าใช้ด้วยตัวระบุผู้ให้บริการ `custom:` ของคุณ:
+
+```ts
+import { createClient } from '@supabase/supabase-js';
+
+// ใช้ไคลเอนต์มาตรฐานโดยไม่มี `accessToken` เพื่อให้ `supabase.auth` ยังคงทำงานอยู่
+const supabase = createClient('https://<project-ref>.supabase.co', 'sb_publishable_...', {
+  auth: {
+    flowType: 'pkce',
+  },
+});
+
+await supabase.auth.signInWithOAuth({
+  provider: 'custom:logto',
+  options: {
+    redirectTo: 'http://localhost:3000/auth/callback',
+    // ใช้ 'openid email' หากเทนแนนต์ Logto เดิมของคุณยังใช้ `updated_at` ในหน่วยมิลลิวินาที
+    scopes: 'openid profile email',
+  },
+});
+```
+
+ในเส้นทาง callback ให้แลกรหัสการอนุญาตเป็นเซสชัน Supabase (ใน SPA บนเบราว์เซอร์ที่ใช้ค่าเริ่มต้น `detectSessionInUrl: true` นั้น `@supabase/supabase-js` สามารถจัดการขั้นตอนนี้ให้อัตโนมัติได้เช่นกัน):
+
+```ts
+const code = new URLSearchParams(window.location.search).get('code');
+
+if (code) {
+  const { data, error } = await supabase.auth.exchangeCodeForSession(code);
+
+  if (error) {
+    throw error;
+  }
+
+  // `data.user.id` คือ UUID ของ Supabase `auth.users`
+  // `data.user.user_metadata.sub` เก็บ ID ผู้ใช้ Logto ต้นฉบับไว้
+  console.log(data.user.id, data.user.user_metadata.sub);
+}
+```
+
+สิ่งที่เกิดขึ้นใน Supabase Auth:
+
+- Supabase สร้างแถวใหม่หรือเชื่อมโยงแถวใน `auth.users` ด้วย UUID ของ Supabase (`user.id`) ตั้งค่า `app_metadata.provider` เป็น `'custom:logto'` และเก็บ ID ผู้ใช้ Logto ต้นฉบับไว้ใน `user_metadata.sub`
+- **การเชื่อมโยงบัญชีที่มีอยู่โดยอัตโนมัติ:** ตามค่าเริ่มต้น Supabase กำหนดให้มีเคลมอีเมล และจะเชื่อมโยงการลงชื่อเข้าใช้ผ่าน Logto กับผู้ใช้ใน `auth.users` ที่มีอีเมลยืนยันแล้วตรงกันโดยอัตโนมัติ โดยคง UUID และสิทธิ์เข้าถึง RLS เดิมไว้ หากผู้ใช้ของคุณลงชื่อเข้าใช้ได้โดยไม่มีที่อยู่อีเมล ให้เปิดใช้ `email_optional` ในผู้ให้บริการแบบกำหนดเอง (การเชื่อมโยงด้วยอีเมลอัตโนมัติยังคงต้องใช้อีเมลที่ยืนยันแล้ว)
+
+## ขั้นตอนที่ 4: ปกป้องตารางด้วย RLS ของ `auth.uid()` และตรวจสอบการทำงาน \{#protect-tables-with-rls}
+
+เนื่องจาก Supabase Auth สร้างแถวใน `auth.users` และออก JWT มาตรฐานของ Supabase คีย์นอกแบบ UUID และนโยบาย `auth.uid()` ที่มีอยู่จึงทำงานได้ตามเดิม
+
+เรียกใช้ SQL ต่อไปนี้ใน Supabase SQL Editor:
+
+```sql
+create table public.user_notes (
+  id bigint generated always as identity primary key,
+  user_id uuid not null references auth.users(id) on delete cascade,
+  content text not null,
+  created_at timestamptz default now()
+);
+
+create index user_notes_user_id_idx on public.user_notes (user_id);
+
+alter table public.user_notes enable row level security;
+
+-- จำเป็นหากปิด "Grant API access to new tables automatically" ไว้ตอนสร้างโปรเจกต์
+grant select, insert on public.user_notes to authenticated;
+
+create policy "Users can view own notes" on public.user_notes
+  for select to authenticated
+  using ((select auth.uid()) = user_id);
+
+create policy "Users can insert own notes" on public.user_notes
+  for insert to authenticated
+  with check ((select auth.uid()) = user_id);
+```
+
+หลังลงชื่อเข้าใช้ผ่าน Logto ให้ตรวจสอบการสร้างแถวและการแยกข้อมูล:
+
+```ts
+const {
+  data: { user },
+} = await supabase.auth.getUser();
+
+await supabase
+  .from('user_notes')
+  .insert({ user_id: user!.id, content: 'My first note' })
+  .throwOnError();
+
+const { data: notes } = await supabase.from('user_notes').select('*').throwOnError();
+console.log(notes);
+```
+
+วิธีตรวจสอบการบังคับใช้นโยบาย RLS:
+
+1. ลองเพิ่มข้อมูลโดยใช้ UUID อื่น (เช่น `00000000-0000-4000-8000-000000000000`) Supabase ควรปฏิเสธพร้อมข้อผิดพลาด Postgres `42501` (`new row violates row-level security policy`)
+2. ค้นหา `public.user_notes` ด้วยไคลเอนต์ที่ไม่ได้ยืนยันตัวตน ควรได้ผลลัพธ์เป็น `[]`
+
+## การแก้ไขปัญหาและหมายเหตุเกี่ยวกับสถาปัตยกรรม \{#troubleshooting-and-architecture-notes}
+
+- **ค้นหาข้อผิดพลาด callback ในบันทึกของ Supabase:** ในบันทึก API/Gateway ของ Supabase คำขอ `/auth/v1/callback` ที่ล้มเหลวจะแสดงเป็น HTTP `302` เนื่องจาก Supabase เปลี่ยนเส้นทางข้อผิดพลาดกลับไปยัง URL ของแอป เปิด **Logs > Auth Logs** เพื่อตรวจสอบข้อผิดพลาดที่แท้จริง
+- **`500 Database error saving new user` (`Time.MarshalJSON: year outside of range [0,9999]`):** มีการขอ `profile` ขณะที่เทนแนนต์ Logto ของคุณยังส่ง `updated_at` ในหน่วยมิลลิวินาที เปิด **ส่ง `updated_at` ในหน่วยวินาที** ใน Logto หรือเปลี่ยนขอบเขตเป็น `openid email`
+- **เซสชันและสิทธิ์ยังคงแยกจากกัน:** Logto มีส่วนร่วมเฉพาะในระหว่างการลงชื่อเข้าใช้ ส่วนเซสชันที่ใช้งานต่อเนื่องและ JWT จะจัดการโดย Supabase Auth บทบาท RBAC, องค์กร (Organizations) และเคลม Custom JWT ของ Logto จะไม่ส่งต่อไปยัง JWT ของ Supabase Auth โดยอัตโนมัติ และการลงชื่อออกจาก Logto จะไม่สิ้นสุดเซสชัน Supabase โดยอัตโนมัติ (เรียก `supabase.auth.signOut()` ในแอปของคุณ)
+
+## แหล่งข้อมูลที่เกี่ยวข้อง \{#related-resources}
+
+<Url href="/quick-starts/supabase">
+  ผสานรวม Logto กับ Supabase Third-Party Auth (OIDC แบบกำหนดเอง)
+</Url>
+
+<Url href="/integrate-logto/third-party-applications">แอปพลิเคชันบุคคลที่สาม (OAuth / OIDC)</Url>
