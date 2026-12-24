@@ -40,12 +40,15 @@ type PostFirstFactorVerificationEvent = {
     avatar: string | null;
     customData: Record<string, unknown>;
     profile: Record<string, unknown>;
+    hasPassword: boolean;
   } | null;
   password: string;
 };
 ```
 
 `user` is `null` when the identifier does not belong to a Logto user. Otherwise, it contains the existing user's editable profile context.
+
+`hasPassword` is a boolean snapshot taken when the Action starts. If your script should not send the password to the legacy system for users who already have a local password, return early when `event.user?.hasPassword` is `true`. Because this is a snapshot, it does not protect against a password reset that happens while the script runs; use [`onlyIfNoPassword`](#prevent-overwriting-an-existing-password) for that guarantee.
 
 :::danger
 `event.password` is the plaintext password submitted by the user. Send it only to your trusted legacy authentication endpoint over HTTPS. Never log it, store it, place it in `customData`, include it in an error, or return it from the Action.
@@ -85,6 +88,7 @@ type PostFirstFactorVerificationResult =
   | {
       action: 'updateUser';
       passwordVerified: true;
+      onlyIfNoPassword?: boolean;
       user: ActionUserPatch;
       mfaVerifications?: ActionMfaVerification[];
     };
@@ -96,12 +100,32 @@ The result must match the event:
 - When `event.user` is present, return `updateUser`.
 - `passwordVerified` must be the literal value `true`.
 - `user` may contain only the [supported user patch fields](/developers/actions/configure-and-test-actions#supported-user-patch).
+- `onlyIfNoPassword` is optional and applies only to `updateUser`; see [Prevent overwriting an existing password](#prevent-overwriting-an-existing-password).
 
 For a new user, Logto adds the submitted sign-in identifier when the result does not include it. The Action cannot change the submitted identifier to a different value. An email comparison is case-insensitive, phone numbers are compared after normalization, and usernames must match exactly.
 
-When the result is accepted, Logto hashes the submitted password with Argon2i and saves it as the user's local password. The script must not generate or return a password hash.
+When the result is accepted and written, Logto hashes the submitted password with Argon2i and saves it as the user's local password. The script must not generate or return a password hash.
 
 Return `undefined` when the legacy system rejects the credentials. An empty, malformed, or unsupported result is also treated as invalid credentials.
+
+### Prevent overwriting an existing password \{#prevent-overwriting-an-existing-password\}
+
+Set `onlyIfNoPassword: true` on an `updateUser` result to write the result only when the user has no local password yet. This is recommended for one-time migrations. Without it, `updateUser` always saves the submitted password, so a password reset during the Action, or a later sign-in with an old password that the legacy system still accepts, replaces the new password with the old one.
+
+`onlyIfNoPassword` must be a boolean when present; any other type makes the result invalid. Omitting it or setting it to `false` keeps the default overwrite behavior, which suits migrations that keep syncing passwords from the legacy system. It is ignored on `createUser`, so one return statement can serve both actions.
+
+When the option is `true` and the condition does not hold, Logto writes nothing from the result: the password, profile, custom data, and MFA factors are skipped together, and no `User.Data.Updated` event is emitted.
+
+| Scenario with `onlyIfNoPassword: true`                              | Result                                                                                                                                                                                                                                                                                                                                           |
+| ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| The user has no local password                                      | Logto writes the result and completes the sign-in.                                                                                                                                                                                                                                                                                               |
+| The user already has a local password when the Action starts        | The sign-in fails as invalid credentials. The Action audit log records `password_already_set`.                                                                                                                                                                                                                                                   |
+| The user resets their password while the Action runs                | The new password is kept and the result is not written. Logto verifies the submitted password against the stored password: if they match, the sign-in continues; otherwise it fails as invalid credentials. The Action audit log records `accepted` because the result passed validation, and the password verification log records the failure. |
+| Two first sign-ins for the same user arrive at almost the same time | The first completes the migration. The second verifies the submitted password against the saved password and succeeds when they match.                                                                                                                                                                                                           |
+
+:::warning
+In self-hosted Logto OSS, `onlyIfNoPassword` requires v1.48.0 or later. Earlier versions ignore the field without an error and still overwrite the local password. Upgrade before relying on this option.
+:::
 
 ### Migrate MFA factors \{#migrate-mfa-factors\}
 
@@ -163,6 +187,7 @@ const runAction = async ({ event, environmentVariables = {} }) => {
   return {
     action: event.user ? 'updateUser' : 'createUser',
     passwordVerified: true,
+    onlyIfNoPassword: true,
     user: {
       ...(legacyUser.name && { name: legacyUser.name }),
       customData: {
@@ -173,6 +198,8 @@ const runAction = async ({ event, environmentVariables = {} }) => {
   };
 };
 ```
+
+The example sets `onlyIfNoPassword: true` so an old legacy password cannot replace a password the user has already set. Logto ignores the field when the result creates a user.
 
 If the legacy user has MFA factors, map them into the same result:
 
@@ -225,10 +252,11 @@ A user created by this Action also bypasses registration-only guards, including 
 Use these safeguards:
 
 - Return `passwordVerified: true` only after the legacy system has positively verified the exact submitted password.
+- Return `onlyIfNoPassword: true` for one-time migrations so an old password cannot replace a password the user set.
 - Keep the legacy endpoint private when possible, require service authentication, use HTTPS, and apply rate limiting.
 - Keep the returned user patch minimal. Do not copy unvalidated identifiers or profile data.
 - Treat TOTP secrets, backup codes, and WebAuthn credential data as credentials. Do not log them, place them in `customData`, or include them in errors.
-- Test unknown-user creation, existing-user update, identifier collisions, suspended users, MFA migration and conflicts, upstream failures, and concurrent attempts.
+- Test unknown-user creation, existing-user update, identifier collisions, suspended users, MFA migration and conflicts, upstream failures, concurrent attempts, and a password reset while the Action runs.
 - Monitor `Action.PostFirstFactorVerification` in [audit logs](/developers/audit-logs/event-types).
 - Keep the Action enabled only for the duration of the migration when practical.
 
