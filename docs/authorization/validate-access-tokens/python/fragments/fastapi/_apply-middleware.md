@@ -1,4 +1,4 @@
-```py title="app.py"
+```py title="main.py"
 from fastapi import FastAPI, Depends
 from auth_middleware import verify_access_token, AuthInfo
 
