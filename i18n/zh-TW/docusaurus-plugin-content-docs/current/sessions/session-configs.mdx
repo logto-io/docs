@@ -2,49 +2,47 @@
 sidebar_position: 3
 ---
 
-# 工作階段設定 (Session configuration)
+# 工作階段設定
 
-工作階段設定 (Session configuration) 定義租戶層級的控制，用於決定 Logto 登入工作階段 (sign-in sessions) 的存續時間，以及如何強制執行與工作階段相關的存取政策。
+工作階段設定定義租用戶層級的控制項，用來設定 Logto 登入工作階段的有效時間，以及如何執行工作階段相關的存取政策。
 
 本頁涵蓋：
 
-- 工作階段 TTL 設定 (Session TTL configuration)
-- 每個應用程式的最大同時驗證裝置數 (Max concurrent authenticated devices per app)
+- 工作階段 TTL 設定
+- 授權到期與重新驗證
+- 每個應用程式可同時驗證的裝置數上限
 
-## 工作階段 TTL 設定 (Session TTL configuration) \{#session-ttl-configuration}
+## 工作階段 TTL 設定 \{#session-ttl-configuration}
 
-工作階段 TTL（Time To Live）決定 Logto OIDC 登入工作階段的最長存續時間。
-這是一個**租戶層級設定**：一旦設定，將套用於該租戶下所有應用程式與驗證流程。
+Logto OIDC 瀏覽器工作階段採用**滑動式到期**。Logto 在授權請求期間更新工作階段時，工作階段 TTL 會重新計算。此設定適用於租用戶中的所有應用程式。
 
-### 預設行為 (Default behavior) \{#default-behavior}
+### 預設行為 \{#default-behavior}
 
-- 預設情況下，工作階段 TTL 為 **14 天**。
-- 若未自訂 TTL，Logto 會持續使用此預設值。
+- 工作階段 TTL 預設為 **14 天**。
+- 若未設定自訂 TTL，Logto 會繼續使用此預設值。
 
-### 透過 Logto Console 設定 \{#configure-concurrent-device-limit-via-logto-console}
+### 透過 Logto 主控台設定 \{#configure-concurrent-device-limit-via-logto-console}
 
-你可以在 Console 的以下位置設定工作階段 TTL：
+你可以在主控台的以下位置設定工作階段 TTL：
 
-<CloudLink to="/tenant-settings">
-  Console > 租戶 (Tenant) > 設定 (Settings) > OIDC 設定 (OIDC settings)
-</CloudLink>
+<CloudLink to="/tenant-settings">主控台 > 租用戶 > 設定 > OIDC 設定</CloudLink>
 
-使用 **Session maximum time to live** 欄位來更新數值。
+使用**工作階段存留時間上限**來更新數值。
 
 :::note
 
-Console 以**天**為單位輸入與顯示，而底層 OIDC 工作階段設定 / API 則以**秒**為單位。
+主控台的輸入與顯示單位是**天**，底層的 OIDC 工作階段設定 / API 則使用**秒**。
 
 :::
 
 ### 透過 Management API 設定 \{#configure-via-management-api}
 
-使用以下端點讀取與更新 OIDC 工作階段設定：
+使用以下端點讀取及更新 OIDC 工作階段設定：
 
 - `GET /api/configs/oidc/session`
 - `PATCH /api/configs/oidc/session`
 
-範例（`ttl` 以秒為單位）：
+範例（`ttl` 的單位為秒）：
 
 ```bash
 curl https://[tenant-id].logto.app/api/configs/oidc/session \
@@ -62,66 +60,78 @@ curl -X PATCH https://[tenant-id].logto.app/api/configs/oidc/session \
 
 :::note
 
-對於 OSS 部署，變更 `logto-config` 後請重新啟動服務實例，以便伺服器載入最新 OIDC 設定。
+對於 OSS 部署，變更 `logto-config` 後請重新啟動服務執行個體，讓伺服器載入最新的 OIDC 設定。
 
-若要自動套用 OIDC 設定更新而無需重啟服務，請[啟用中央 redis 快取](/logto-oss/central-cache)。
+若要在不重新啟動服務的情況下自動套用 OIDC 設定更新，請[啟用中央 Redis 快取](/logto-oss/central-cache)。
 
 :::
 
-## 每個應用程式的最大同時驗證裝置數 (Max concurrent authenticated devices per app) \{#max-concurrent-authenticated-devices-per-app}
+## 授權到期與重新驗證 \{#grant-expiration-and-reauthentication}
 
-每個應用程式的最大同時驗證裝置數是一個應用程式層級的控制，用於限制每位使用者在特定應用程式下可保有的有效授權 (active grants) 數量。
+[授權 TTL](/integrate-logto/application-data-structure#grant-ttl)會限制使用者對單一應用程式的授權有效時間。瀏覽器工作階段的有效時間可能超過該授權，因此較短的授權 TTL 並不能強制使用者定期登入。
 
-這可透過應用程式 `customClientMetadata` 中的 `maxAllowedGrants` 欄位設定。
-詳情請參閱 [應用程式資料結構 (Application data structure)](/integrate-logto/application-data-structure#max-allowed-grants-maxallowedgrants)。
+如果授權已到期，但瀏覽器工作階段仍有效，接下來會發生什麼事取決於授權請求。
 
-### 行為說明 (Behavior) \{#behavior}
+- 對於**第一方應用程式**，重新導向至 `/oidc/auth` 且未使用 `prompt=none` 時，若不需要其他互動，Logto 會在不顯示登入或使用者授權頁面的情況下簽發新的授權。
+- 對於**第三方應用程式**，若請求允許互動，Logto 會要求使用者再次授權。
+- 使用 **`prompt=none`** 時，即使是第一方應用程式，Logto 也會針對已到期的授權回傳 `consent_required`。請改用互動式重新導向重試。
 
-當設定了 `maxAllowedGrants` 時，Logto 會在每次授權成功時評估使用者於當前應用程式的有效授權數。
-若有效授權數超過限制，Logto 會優先撤銷最舊的授權。
+如果授權**仍有效**，`prompt=consent` 和 `prompt=login` 會在相同的使用者與工作階段中重複使用該授權。變更授權 TTL 後，會在 Logto 建立新授權時生效，例如舊授權到期或新工作階段開始後。
 
-若未設定 `maxAllowedGrants`，則無同時數量限制。
+若要要求近期驗證，請在授權請求中以秒為單位傳送 [`max_age`](/end-user-flows/step-up-authentication#combining-max-age-and-acr-values)。例如，`max_age=3600` 會要求使用者在上次驗證時間超過一小時時重新驗證。使用 `prompt=login` 可要求每次授權請求都重新驗證。
 
-### 透過 Logto Console 設定 \{#configure-via-logto-console}
+## 每個應用程式可同時驗證的裝置數上限 \{#max-concurrent-authenticated-devices-per-app}
 
-你可以在每個應用程式的詳細頁面設定此項目：
+每個應用程式可同時驗證的裝置數上限是應用程式層級的控制項，用來限制每位使用者在特定應用程式中可保留的有效授權數量。
 
-<CloudLink to="/applications">
-  Console > 應用程式 (Applications) > 應用程式詳情 (Application details) > 同時裝置限制 (Concurrent
-  device limit)
-</CloudLink>
+此設定是透過應用程式 `customClientMetadata` 中的 `maxAllowedGrants` 欄位進行設定。
+請參閱[應用程式資料結構](/integrate-logto/application-data-structure#max-allowed-grants-maxallowedgrants)以深入瞭解。
 
-為當前應用程式設定每位使用者可同時啟用的最大授權（裝置）數量。
+### 行為 \{#behavior}
+
+設定 `maxAllowedGrants` 後，Logto 會在每次成功授權時，檢查使用者在目前應用程式中的有效授權。
+若有效授權數量超過上限，Logto 會優先撤銷最舊的授權。
+
+若未設定 `maxAllowedGrants`，則不會限制同時使用的數量。
+
+### 透過 Logto 主控台設定 \{#configure-via-logto-console}
+
+你可以在各應用程式的詳細資料頁面中設定：
+
+<CloudLink to="/applications">主控台 > 應用程式 > 應用程式詳細資料 > 同時使用裝置數上限</CloudLink>
+
+設定目前應用程式中每位使用者可同時使用的有效授權（裝置）數量上限。
 
 :::note
 
-此設定不支援機器對機器應用程式、受保護應用程式與 SAML 應用程式。
+機器對機器應用程式、受保護的應用程式及 SAML 應用程式不支援此設定。
 
 :::
 
-### 透過 webhook 監控授權回收 (Monitor evictions with a webhook) \{#monitor-evictions-with-a-webhook}
+### 透過 Webhook 監控撤銷事件 \{#monitor-evictions-with-a-webhook}
 
-當 Logto 為強制執行 `maxAllowedGrants` 而撤銷使用者最舊的授權時，會觸發 `Grant.LimitExceeded` [webhook 事件](/developers/webhooks/webhooks-events#exception-hook-events)，讓你能即時回應裝置被登出，而非事後從客服單中發現。
+Logto 為了執行 `maxAllowedGrants` 而撤銷使用者最舊的授權時，會觸發 `Grant.LimitExceeded` [Webhook 事件](/developers/webhooks/webhooks-events#exception-hook-events)。因此，你可以即時得知使用者在哪些裝置上被登出，而不必等到收到支援請求才發現。
 
-payload 會標示使用者與應用程式、當前限制、回收前的授權數，以及被撤銷的授權 ID。完整結構請參閱 [Grant.LimitExceeded payload](/developers/webhooks/webhooks-request#grantlimitexceeded-payload)。
+事件承載內容會指出使用者和應用程式、目前生效的上限、撤銷前的有效授權數量，以及已撤銷的授權 ID。完整結構請參閱 [Grant.LimitExceeded 承載內容](/developers/webhooks/webhooks-request#grantlimitexceeded-payload)。
 
-**常見應用場景：**
+**常見使用情境：**
 
-- 通知使用者其在其他裝置被登出，並標示來源。
-- 將裝置回收率納入分析，判斷設定的限制是否過低。
-- 標記單一使用者出現異常回收模式，作為憑證共用或帳號盜用的可能徵兆。
+- 通知使用者他們已在其他裝置上登出，並指出是哪一部裝置。
+- 將裝置撤銷率納入分析，判斷設定的上限是否過低。
+- 標記單一使用者不尋常的撤銷模式，作為可能共用憑證或帳戶遭盜用的訊號。
 
-前往 <CloudLink to="/webhooks">Console > Webhooks</CloudLink> 訂閱，或透過 Management API 建立 webhook。設定詳情請參閱 [Webhooks](/developers/webhooks)。
+前往 <CloudLink to="/webhooks">主控台 > Webhook</CloudLink> 訂閱事件，或透過 Management API 建立 Webhook。如需設定詳細資訊，請參閱 [Webhook](/developers/webhooks)。
 
-## 相關資源 (Related resources) \{#related-resources}
+## 相關資源 \{#related-resources}
 
-<Url href="/sessions">工作階段 (Sessions)</Url>
-<Url href="/sessions/manage-user-sessions">管理使用者工作階段 (Manage user sessions)</Url>
-<Url href="/sessions/grants-management">管理使用者授權應用程式 (grants)</Url>
+<Url href="/sessions">工作階段</Url>
+<Url href="/sessions/manage-user-sessions">管理使用者工作階段</Url>
+<Url href="/sessions/grants-management">管理使用者已授權的應用程式（授權）</Url>
+<Url href="/integrate-logto/application-data-structure#grant-ttl">應用程式資料結構：授權 TTL</Url>
 <Url href="/integrate-logto/application-data-structure#max-allowed-grants-maxallowedgrants">
   應用程式資料結構：maxAllowedGrants
 </Url>
 <Url href="/developers/webhooks/webhooks-events#exception-hook-events">
-  Webhooks 事件：例外 hook 事件
+  Webhook 事件：例外 Webhook 事件
 </Url>
 <Url href="/integrate-logto/interact-with-management-api">與 Management API 互動</Url>

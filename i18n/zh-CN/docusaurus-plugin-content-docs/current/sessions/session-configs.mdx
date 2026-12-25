@@ -4,34 +4,34 @@ sidebar_position: 3
 
 # 会话配置
 
-会话配置定义了租户级别的控制，用于决定 Logto 登录会话的持续时间以及如何强制执行与会话相关的访问策略。
+会话配置用于定义租户级别的控制项，设置 Logto 登录会话的有效时长，以及如何强制执行与会话相关的访问策略。
 
-本页内容包括：
+本页涵盖：
 
 - 会话 TTL 配置
-- 每个应用的最大并发认证 (Authentication) 设备数
+- 授权过期和重新认证
+- 每个应用允许的最大并发认证设备数
 
 ## 会话 TTL 配置 \{#session-ttl-configuration}
 
-会话 TTL 决定了 Logto OIDC 登录会话的最长生命周期。
-这是一个**租户级别的设置**：一旦配置，将应用于该租户下的所有应用和认证 (Authentication) 流程。
+Logto OIDC 浏览器会话使用**滑动过期**。Logto 在授权请求期间续期会话时，会重新开始计算会话 TTL。此设置适用于租户中的所有应用。
 
 ### 默认行为 \{#default-behavior}
 
-- 默认情况下，会话 TTL 为**14 天**。
-- 如果没有配置自定义 TTL，Logto 会继续使用该默认值。
+- 默认情况下，会话 TTL 为 **14 天**。
+- 如果未配置自定义 TTL，Logto 将继续使用此默认值。
 
-### 通过 Logto 控制台配置 \{#configure-concurrent-device-limit-via-logto-console}
+### 通过 Logto Console 配置 \{#configure-concurrent-device-limit-via-logto-console}
 
-你可以在控制台的以下位置配置会话 TTL：
+你可以在 Console 中通过以下路径配置会话 TTL：
 
-<CloudLink to="/tenant-settings">控制台 > 租户 > 设置 > OIDC 设置</CloudLink>
+<CloudLink to="/tenant-settings">Console > 租户 > 设置 > OIDC 设置</CloudLink>
 
-使用 **会话最大存活时间** 来更新该值。
+使用**会话最长有效时间**来更新此值。
 
 :::note
 
-控制台使用**天**作为输入和显示单位，而底层的 OIDC 会话配置 / API 使用**秒**。
+Console 使用**天**作为输入和显示单位，而底层 OIDC 会话配置 / API 使用**秒**。
 
 :::
 
@@ -42,7 +42,7 @@ sidebar_position: 3
 - `GET /api/configs/oidc/session`
 - `PATCH /api/configs/oidc/session`
 
-示例（`ttl` 单位为秒）：
+示例（`ttl` 以秒为单位）：
 
 ```bash
 curl https://[tenant-id].logto.app/api/configs/oidc/session \
@@ -60,65 +60,78 @@ curl -X PATCH https://[tenant-id].logto.app/api/configs/oidc/session \
 
 :::note
 
-对于 OSS 部署，在更改 `logto-config` 后需要重启服务实例，以便服务器能够加载最新的 OIDC 设置。
+对于 OSS 部署，在更改 `logto-config` 后，请重启服务实例，以便服务器加载最新的 OIDC 设置。
 
-如需在不重启服务的情况下自动应用 OIDC 配置更新，请[启用中央 redis 缓存](/logto-oss/central-cache)。
+若要在不重启服务的情况下自动应用 OIDC 配置更新，请[启用中央 Redis 缓存](/logto-oss/central-cache)。
 
 :::
 
-## 每个应用的最大并发认证 (Authentication) 设备数 \{#max-concurrent-authenticated-devices-per-app}
+## 授权过期和重新认证 \{#grant-expiration-and-reauthentication}
 
-每个应用的最大并发认证 (Authentication) 设备数是一个应用级别的控制，用于限制每个用户在特定应用下可以保持多少个活跃授权 (Authorization)。
+[授权 TTL](/integrate-logto/application-data-structure#grant-ttl)限制了用户对单个应用的授权有效时长。浏览器会话的有效期可能比授权更长，因此较短的授权 TTL 并不能强制用户定期登录。
 
-通过应用的 `customClientMetadata` 字段中的 `maxAllowedGrants` 进行配置。
-详细了解请参阅 [应用数据结构](/integrate-logto/application-data-structure#max-allowed-grants-maxallowedgrants)。
+如果授权已过期，但浏览器会话仍处于活动状态，接下来会发生什么取决于授权请求。
+
+- 对于**第一方应用**，如果重定向到 `/oidc/auth` 时未使用 `prompt=none`，并且不需要其他交互，Logto 就会签发新的授权，而不会显示登录页面或用户授权页面。
+- 对于**第三方应用**，如果请求允许交互，Logto 会再次请求用户授权。
+- 使用 **`prompt=none`** 时，即使是第一方应用，Logto 对于已过期的授权也会返回 `consent_required`。请使用交互式重定向重试。
+
+如果授权**仍处于活动状态**，`prompt=consent` 和 `prompt=login` 会为同一用户和会话重用该授权。更改授权 TTL 后，只有在 Logto 创建新授权时才会生效，例如旧授权过期或新会话开始后。
+
+若要要求用户近期完成认证，请在授权请求中以秒为单位传入 [`max_age`](/end-user-flows/step-up-authentication#combining-max-age-and-acr-values)。例如，`max_age=3600` 会要求上次认证时间超过一小时的用户重新认证。使用 `prompt=login` 可要求用户在每次授权请求时都重新认证。
+
+## 每个应用允许的最大并发认证设备数 \{#max-concurrent-authenticated-devices-per-app}
+
+每个应用允许的最大并发认证设备数是一项应用级控制，用于限制每位用户针对特定应用可保留的活动授权数量。
+
+此设置通过应用 `customClientMetadata` 中的 `maxAllowedGrants` 字段进行配置。
+了解更多信息，请参阅[应用数据结构](/integrate-logto/application-data-structure#max-allowed-grants-maxallowedgrants)。
 
 ### 行为 \{#behavior}
 
-当设置了 `maxAllowedGrants` 时，Logto 会在每次授权 (Authorization) 成功时评估用户在当前应用下的活跃授权 (Authorization) 数量。
-如果活跃授权 (Authorization) 数量超过限制，Logto 会优先撤销最早的授权 (Authorization)。
+设置 `maxAllowedGrants` 后，Logto 会在每次授权成功时，检查用户针对当前应用的活动授权。
+如果活动授权数量超过限制，Logto 会优先撤销最早的授权。
 
-如果未设置 `maxAllowedGrants`，则没有并发限制。
+如果未设置 `maxAllowedGrants`，则不限制并发数量。
 
-### 通过 Logto 控制台配置 \{#configure-via-logto-console}
+### 通过 Logto Console 配置 \{#configure-via-logto-console}
 
-你可以在每个应用的详情页下进行配置：
+你可以在各个应用的详情页面中通过以下路径进行配置：
 
-<CloudLink to="/applications">控制台 > 应用 > 应用详情 > 并发设备限制</CloudLink>
+<CloudLink to="/applications">Console > 应用 > 应用详情 > 并发设备限制</CloudLink>
 
-为当前应用设置每个用户的最大并发活跃授权 (Authorization)（设备）数量。
+设置当前应用中每位用户可同时拥有的活动授权（设备）数量上限。
 
 :::note
 
-该设置不支持机器对机器应用、受保护应用和 SAML 应用。
+机器对机器应用、受保护的应用和 SAML 应用不支持此设置。
 
 :::
 
-### 通过 webhook 监控驱逐事件 \{#monitor-evictions-with-a-webhook}
+### 使用 Webhook 监控设备移除 \{#monitor-evictions-with-a-webhook}
 
-当 Logto 为了强制执行 `maxAllowedGrants` 而撤销用户最早的授权 (Authorization) 时，会触发 `Grant.LimitExceeded` [webhook 事件](/developers/webhooks/webhooks-events#exception-hook-events)，这样你可以主动响应设备被登出的情况，而不是通过支持工单被动发现。
+当 Logto 为强制执行 `maxAllowedGrants` 而撤销用户最早的授权时，会触发 `Grant.LimitExceeded` [Webhook 事件](/developers/webhooks/webhooks-events#exception-hook-events)，这样你就可以及时处理设备登出情况，而不必等到用户通过支持工单反馈。
 
-payload 会标识用户和应用、生效的限制、驱逐前的活跃授权 (Authorization) 数量，以及被撤销的授权 (Authorization) ID。完整结构请参阅 [Grant.LimitExceeded payload](/developers/webhooks/webhooks-request#grantlimitexceeded-payload)。
+负载会标识用户和应用、当前生效的限制、移除前的活动授权数量，以及被撤销的授权 ID。完整结构请参阅 [Grant.LimitExceeded 负载](/developers/webhooks/webhooks-request#grantlimitexceeded-payload)。
 
 **常见用例：**
 
-- 通知用户他们在其他设备上被登出，并告知具体设备。
-- 将设备驱逐率纳入分析，判断当前配置的限制是否过低。
-- 标记单个用户异常的驱逐模式，作为凭证共享或账户被接管的信号。
+- 通知用户他们已在另一台设备上登出，并告知设备来源。
+- 将设备移除率纳入分析，以判断配置的限制是否过低。
+- 将单个用户的异常设备移除模式标记为可能存在凭据共享或账户被盗用的信号。
 
-前往 <CloudLink to="/webhooks">控制台 > Webhook</CloudLink> 进行订阅，或通过 Management API 创建 webhook。配置详情请参阅 [Webhook](/developers/webhooks)。
+前往 <CloudLink to="/webhooks">Console > Webhook</CloudLink> 订阅事件，或通过 Management API 创建 Webhook。配置详情请参阅 [Webhook](/developers/webhooks)。
 
 ## 相关资源 \{#related-resources}
 
 <Url href="/sessions">会话</Url>
 <Url href="/sessions/manage-user-sessions">管理用户会话</Url>
-<Url href="/sessions/grants-management">
-  管理用户授权 (Authorization) 应用（授权 (Authorization)）
-</Url>
+<Url href="/sessions/grants-management">管理用户已授权的应用（授权）</Url>
+<Url href="/integrate-logto/application-data-structure#grant-ttl">应用数据结构：授权 TTL</Url>
 <Url href="/integrate-logto/application-data-structure#max-allowed-grants-maxallowedgrants">
   应用数据结构：maxAllowedGrants
 </Url>
 <Url href="/developers/webhooks/webhooks-events#exception-hook-events">
-  Webhook 事件：异常 hook 事件
+  Webhook 事件：异常 Hook 事件
 </Url>
 <Url href="/integrate-logto/interact-with-management-api">与 Management API 交互</Url>
