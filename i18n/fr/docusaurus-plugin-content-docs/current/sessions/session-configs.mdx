@@ -2,42 +2,42 @@
 sidebar_position: 3
 ---
 
-# Configuration de session
+# Configuration des sessions
 
-La configuration de session définit les contrôles au niveau du locataire pour la durée pendant laquelle les sessions de connexion Logto restent actives et la manière dont les politiques d'accès liées à la session sont appliquées.
+La configuration des sessions définit les contrôles au niveau du tenant pour déterminer la durée d’activité des sessions de connexion Logto et la manière dont les politiques d’accès liées aux sessions sont appliquées.
 
 Cette page couvre :
 
-- Configuration du TTL de session
-- Nombre maximal d'appareils authentifiés simultanément par application
+- La configuration du TTL des sessions
+- L’expiration des autorisations et la réauthentification
+- Le nombre maximal d’appareils authentifiés simultanément par application
 
-## Configuration du TTL de session \{#session-ttl-configuration}
+## Configuration du TTL des sessions \{#session-ttl-configuration}
 
-Le TTL de session détermine la durée de vie maximale de la session de connexion OIDC Logto.
-Il s'agit d'un **paramètre au niveau du locataire** : une fois configuré, il s'applique à toutes les applications et à tous les flux d'authentification de ce locataire.
+La session de navigateur OIDC de Logto utilise une **expiration glissante**. Lorsque Logto renouvelle la session lors d’une requête d’autorisation, le TTL de la session recommence. Ce paramètre s’applique à toutes les applications du tenant.
 
 ### Comportement par défaut \{#default-behavior}
 
-- Par défaut, le TTL de session est de **14 jours**.
-- Si aucun TTL personnalisé n'est configuré, Logto continue d'utiliser cette valeur par défaut.
+- Par défaut, le TTL de la session est de **14 jours**.
+- Si aucun TTL personnalisé n’est configuré, Logto continue d’utiliser cette valeur par défaut.
 
-### Configuration via Logto Console \{#configure-concurrent-device-limit-via-logto-console}
+### Configurer via la Console Logto \{#configure-concurrent-device-limit-via-logto-console}
 
-Vous pouvez configurer le TTL de session dans la Console sous :
+Vous pouvez configurer le TTL de la session dans la Console, sous :
 
-<CloudLink to="/tenant-settings">Console > Locataire > Paramètres > Paramètres OIDC</CloudLink>
+<CloudLink to="/tenant-settings">Console > Tenant > Settings > OIDC settings</CloudLink>
 
 Utilisez **Durée de vie maximale de la session** pour mettre à jour la valeur.
 
 :::note
 
-La Console utilise les **jours** pour la saisie et l'affichage, tandis que la configuration de session OIDC / API sous-jacente utilise les **secondes**.
+La Console utilise les **jours** pour la saisie et l’affichage, tandis que la configuration de session OIDC sous-jacente et l’API utilisent les **secondes**.
 
 :::
 
-### Configuration via Management API \{#configure-via-management-api}
+### Configurer via la Management API \{#configure-via-management-api}
 
-Utilisez ces endpoints pour lire et mettre à jour la configuration de session OIDC :
+Utilisez ces points de terminaison pour lire et mettre à jour la configuration de session OIDC :
 
 - `GET /api/configs/oidc/session`
 - `PATCH /api/configs/oidc/session`
@@ -60,67 +60,84 @@ curl -X PATCH https://[tenant-id].logto.app/api/configs/oidc/session \
 
 :::note
 
-Pour les déploiements OSS, redémarrez l'instance du service après avoir modifié `logto-config` afin que le serveur puisse prendre en compte les derniers paramètres OIDC.
+Pour les déploiements OSS, redémarrez l’instance du service après avoir modifié `logto-config` afin que le serveur puisse récupérer les derniers paramètres OIDC.
 
-Pour appliquer automatiquement les mises à jour de la configuration OIDC sans redémarrer le service, [activez le cache central redis](/logto-oss/central-cache).
+Pour appliquer automatiquement les mises à jour de la configuration OIDC sans redémarrer le service, [activez le cache Redis central](/logto-oss/central-cache).
 
 :::
 
-## Nombre maximal d'appareils authentifiés simultanément par application \{#max-concurrent-authenticated-devices-per-app}
+## Expiration des autorisations et réauthentification \{#grant-expiration-and-reauthentication}
 
-Le nombre maximal d'appareils authentifiés simultanément par application est un contrôle au niveau de l'application qui limite le nombre d'autorisations actives que chaque utilisateur peut conserver pour une application spécifique.
+Le [TTL des autorisations](/integrate-logto/application-data-structure#grant-ttl) limite la durée de validité de l’autorisation (Authorization) d’un utilisateur pour une application. La session du navigateur peut durer plus longtemps que cette autorisation ; un TTL court ne permet donc pas d’imposer des connexions périodiques.
 
-Cela se configure via le champ `maxAllowedGrants` dans le `customClientMetadata` de l'application.
-En savoir plus dans [Structure des données d'application](/integrate-logto/application-data-structure#max-allowed-grants-maxallowedgrants).
+Si l’autorisation a expiré, mais que la session du navigateur est toujours active, la suite dépend de la requête d’autorisation (Authorization request).
+
+- Pour une **application propriétaire**, une redirection vers `/oidc/auth` sans `prompt=none` permet à Logto d’émettre une nouvelle autorisation sans afficher d’écran de connexion ni de consentement, si aucune autre interaction n’est nécessaire.
+- Pour une **application tierce**, Logto demande à l’utilisateur de donner à nouveau son consentement lorsque la requête permet une interaction.
+- Avec **`prompt=none`**, Logto renvoie `consent_required` si l’autorisation a expiré, même pour les applications propriétaires. Réessayez avec une redirection interactive.
+
+Si l’autorisation est **toujours active**, `prompt=consent` et `prompt=login` la réutilisent pour le même utilisateur et la même session. La modification du TTL des autorisations prend effet lorsque Logto crée une nouvelle autorisation, par exemple après l’expiration de l’ancienne ou le démarrage d’une nouvelle session.
+
+Pour exiger une authentification récente, envoyez [`max_age`](/end-user-flows/step-up-authentication#combining-max-age-and-acr-values) en secondes dans la requête d’autorisation (Authorization request). Par exemple, `max_age=3600` oblige l’utilisateur à s’authentifier à nouveau si sa dernière authentification remonte à plus d’une heure. Utilisez `prompt=login` pour exiger une réauthentification à chaque requête d’autorisation.
+
+## Nombre maximal d’appareils authentifiés simultanément par application \{#max-concurrent-authenticated-devices-per-app}
+
+Le nombre maximal d’appareils authentifiés simultanément par application est un contrôle au niveau de l’application qui limite le nombre d’autorisations actives que chaque utilisateur peut conserver pour une application spécifique.
+
+Ce paramètre se configure au moyen du champ `maxAllowedGrants` dans `customClientMetadata` de l’application.
+Pour en savoir plus, consultez [Structure des données d’application](/integrate-logto/application-data-structure#max-allowed-grants-maxallowedgrants).
 
 ### Comportement \{#behavior}
 
-Lorsque `maxAllowedGrants` est défini, Logto évalue les autorisations actives de l'utilisateur pour l'application actuelle à chaque autorisation réussie.
-Si le nombre d'autorisations actives dépasse la limite, Logto révoque d'abord les autorisations les plus anciennes.
+Lorsque `maxAllowedGrants` est défini, Logto évalue les autorisations actives de l’utilisateur pour l’application concernée à chaque autorisation réussie.
+Si le nombre d’autorisations actives dépasse la limite, Logto révoque d’abord les autorisations les plus anciennes.
 
-Si `maxAllowedGrants` n'est pas défini, il n'y a pas de limite de simultanéité.
+Si `maxAllowedGrants` n’est pas défini, aucune limite de simultanéité ne s’applique.
 
-### Configuration via Logto Console \{#configure-via-logto-console}
+### Configurer via la Console Logto \{#configure-via-logto-console}
 
-Vous pouvez configurer cela dans la page de détails de chaque application sous :
+Vous pouvez configurer ce paramètre dans la page de détails de chaque application, sous :
 
 <CloudLink to="/applications">
-  Console > Applications > Détails de l'application > Limite d'appareils simultanés
+  Console > Applications > Application details > Concurrent device limit
 </CloudLink>
 
-Définissez le nombre maximal d'autorisations actives simultanées (appareils) par utilisateur pour l'application actuelle.
+Définissez le nombre maximal d’autorisations actives simultanées (appareils) par utilisateur pour l’application concernée.
 
 :::note
 
-Ce paramètre n'est pas pris en charge pour les applications machine à machine, les applications protégées et les applications SAML.
+Ce paramètre n’est pas pris en charge pour les applications machine à machine, les applications protégées et les applications SAML.
 
 :::
 
-### Surveillez les évictions avec un webhook \{#monitor-evictions-with-a-webhook}
+### Surveiller les révocations avec un Webhook \{#monitor-evictions-with-a-webhook}
 
-Lorsque Logto révoque les autorisations les plus anciennes d'un utilisateur pour appliquer `maxAllowedGrants`, il déclenche l'événement `Grant.LimitExceeded` [webhook](/developers/webhooks/webhooks-events#exception-hook-events), ce qui vous permet de réagir à la déconnexion des appareils plutôt que de le découvrir via des tickets de support.
+Lorsque Logto révoque les autorisations les plus anciennes d’un utilisateur pour appliquer `maxAllowedGrants`, il déclenche l’[événement Webhook](/developers/webhooks/webhooks-events#exception-hook-events) `Grant.LimitExceeded`. Vous pouvez ainsi réagir aux déconnexions d’appareils au lieu de les découvrir dans des tickets d’assistance.
 
-La charge utile identifie l'utilisateur et l'application, la limite en vigueur, le nombre d'autorisations actives avant l'éviction, et les identifiants des autorisations révoquées. Voir [Payload Grant.LimitExceeded](/developers/webhooks/webhooks-request#grantlimitexceeded-payload) pour la structure complète.
+La charge utile identifie l’utilisateur et l’application, la limite appliquée, le nombre d’autorisations actives avant la révocation et les identifiants des autorisations révoquées. Consultez la [charge utile de Grant.LimitExceeded](/developers/webhooks/webhooks-request#grantlimitexceeded-payload) pour connaître sa structure complète.
 
-**Cas d'utilisation courants :**
+**Cas d’utilisation courants :**
 
-- Notifier l'utilisateur qu'il a été déconnecté sur un autre appareil, et depuis lequel.
-- Intégrer les taux d'éviction des appareils dans vos analyses pour savoir si la limite configurée est trop basse.
-- Signaler des schémas d'éviction inhabituels pour un utilisateur comme un possible partage de compte ou une tentative de prise de contrôle de compte.
+- Informer l’utilisateur qu’il a été déconnecté sur un autre appareil et préciser lequel.
+- Intégrer les taux de révocation d’appareils à vos outils d’analyse pour déterminer si la limite configurée est trop basse.
+- Signaler les schémas de révocation inhabituels pour un même utilisateur, qui pourraient indiquer un partage d’identifiants ou une prise de contrôle de compte.
 
-Accédez à <CloudLink to="/webhooks">Console > Webhooks</CloudLink> pour vous abonner, ou créez le hook via la Management API. Voir [Webhooks](/developers/webhooks) pour les détails de configuration.
+Accédez à <CloudLink to="/webhooks">Console > Webhooks</CloudLink> pour vous abonner, ou créez le hook via la Management API. Consultez [Webhooks](/developers/webhooks) pour les détails de configuration.
 
 ## Ressources associées \{#related-resources}
 
 <Url href="/sessions">Sessions</Url>
 <Url href="/sessions/manage-user-sessions">Gérer les sessions utilisateur</Url>
 <Url href="/sessions/grants-management">
-  Gérer les applications autorisées par l'utilisateur (autorisations)
+  Gérer les applications autorisées par l’utilisateur (autorisations)
+</Url>
+<Url href="/integrate-logto/application-data-structure#grant-ttl">
+  Structure des données d’application : TTL des autorisations
 </Url>
 <Url href="/integrate-logto/application-data-structure#max-allowed-grants-maxallowedgrants">
-  Structure des données d'application : maxAllowedGrants
+  Structure des données d’application : maxAllowedGrants
 </Url>
 <Url href="/developers/webhooks/webhooks-events#exception-hook-events">
-  Événements Webhooks : événements d'exception
+  Événements Webhook : événements de hook d’exception
 </Url>
-<Url href="/integrate-logto/interact-with-management-api">Interagir avec Management API</Url>
+<Url href="/integrate-logto/interact-with-management-api">Interagir avec la Management API</Url>
