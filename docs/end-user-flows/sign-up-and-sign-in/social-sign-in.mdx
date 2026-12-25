@@ -21,13 +21,38 @@ Benefits of social sign-in:
 
    Navigate to <CloudLink to="/sign-in-experience/sign-up-and-sign-in">Console > Sign-in & account > Sign-up and sign-in</CloudLink>. Click the “Add social connector” button to integrate social login buttons on your signup and login pages. Use drag and drop to arrange their order on the UI.
 
-3. **Set account linking options**:<br/>
-   For new users signing up with [social identities](/user-management/user-data#social-identities), Logto enables linking their social account to an existing email or phone number account within the Logto system. By default, a related [account linking](#account-linking) page is shown to users during social sign-up, allowing them to link their social account to an existing account or create a new one.
+3. **Set account linking options**<br/>
+   By default, Logto asks users whether to [link a matching account](#account-linking). Turn on **Automatically link accounts with the same identifier** to link eligible accounts without prompting. Check the connector's [email sync setting](#email-sync) before relying on an email match.
 
-   To streamline this process, you can enable the **Automatic account linking** option in the sign-in experience settings. This will automatically link the social account to an existing account if the email or phone number matches.
+4. Select **Save changes**.
 
-4. **Save changes**: <br/>
-   Review your changes carefully and save them to apply the configuration.
+## Email sync \{#email-sync}
+
+Console checks **Disable Email Sync** by default when you add [Amazon](/integrations/amazon), [Microsoft Azure AD](/integrations/azuread), [DingTalk Web](/integrations/dingtalk-web), [Facebook](/integrations/facebook), [Feishu Web](/integrations/feishu-web), [Naver](/integrations/naver), [OAuth 2.0](/integrations/oauth2), [social SAML](/integrations/saml), or [WeCom](/integrations/wecom).
+
+While the switch is checked, Logto doesn't use the provider's email address as the user's primary email or to [match an existing account](#account-linking). The connector can still sync other fields, such as the user's name and avatar. The provider's response may still contain the address in `rawData`.
+
+To allow sync, select the connector in <CloudLink to="/connectors/social">Console > Connectors > Social connectors</CloudLink>, uncheck **Disable Email Sync**, and save. Console shows a warning whenever the switch is unchecked.
+
+:::caution
+Only allow sync if you trust the provider to verify ownership of each email address, including after a change. Otherwise, automatic linking could give someone access to another user's account.
+:::
+
+Existing connectors and drafts keep their settings. If they have no saved choice, email sync stays on. Disabling sync doesn't remove a user's existing primary email or unlink a social identity.
+
+For [social SAML](/integrations/saml#nameidformat), map `profileMap.id` to a stable, unique identifier. A transient NameID can change on each sign-in, so Logto may treat a returning user as a new user.
+
+### Management API \{#email-sync-management-api}
+
+The Management API doesn't apply the Console default. To disable sync, include `"disableEmailSync": true` in the connector's `config` when you call `POST /api/connectors`. Omitting the field or setting it to `false` allows sync.
+
+With `PATCH /api/connectors/{id}`, omitting `config` preserves the saved settings. Supplying `config` replaces it in full. Include `"disableEmailSync": true` in every replacement to keep sync off.
+
+### When a user has no primary email \{#when-a-user-has-no-primary-email}
+
+- [Email domain provisioning](/organizations/just-in-time-provisioning#email-domain-provisioning) uses the primary email at registration. Users can still qualify by [verifying a matching address](#collect-sign-up-identifiers) during sign-up. Adding one later doesn't trigger this provisioning.
+- Users need a primary email for [email MFA](/end-user-flows/mfa/configure-mfa#email-and-sms-mfa-enrollment). If your tenant requires MFA at sign-up and offers only email, Logto prompts users to add and verify an address. If an [organization requires MFA](/end-user-flows/mfa/configure-mfa#organization-level-mfa-configuration), a user without an eligible factor can't obtain an organization token.
+- Even with the `email` scope, the ID token and UserInfo response won't supply an email address until the user adds one.
 
 ## Skip MFA for a social connector \{#skip-mfa-for-a-social-connector}
 
@@ -75,91 +100,72 @@ sequenceDiagram
    Google “prompt” parameters can be set in the Google connector, allowing you to customize the user experience of selecting account and consent screen for Google login.
    :::
 4. **Return to Logto**: After successful authentication, the social provider redirects the user back to the Logto sign-in page with the authentication data.
-5. **Social identity validation**: Logto validates the social authentication data and user identity. If no user account associated with the social identity exists, a new account will be created.
+5. **Social identity validation**: Logto checks for a linked identity or a [matching account](#account-linking). New users complete any required [sign-up steps](#collect-sign-up-identifiers).
 6. **User authentication**: Logto authenticates the user and redirects them back to the client application to complete the authentication process.
 
 ## Account linking \{#account-linking}
 
-As mentioned above, Logto allows users to link their social accounts to existing email or phone number accounts within the Logto system. This process is essential for maintaining a unified user account across different authentication methods and identity providers.
+Logto first checks whether the [social identity](/user-management/user-data#social-identities) is already linked to a user. If it is, the user signs in to that account, even when email sync is off.
 
-- **New account creation**:
-  When a user signs in with a [social identity](/user-management/user-data#social-identities) that does not exist in the Logto system, and the email or phone number provided does not match any existing user account, a new account will be created in Logto directly.
-- **Existing account linking**:
-  If the email or phone number provided by the social identity is already associated with an existing account in Logto, we offer a flexible account linking process.
+For a new social identity, Logto first checks for a matching phone number. If there's no phone match, Logto checks the email address supplied by the connector. With [email sync](#email-sync) off, the provider's email can't trigger a linking prompt or an automatic link. Phone matching still works.
 
-  - **Automatic account linking:** If the “Automatic account linking” option is enabled in your <CloudLink to="/sign-in-experience/sign-up-and-sign-in">Sign-in experience</CloudLink> settings, Logto will automatically link the social account to the existing account based on a matching email or phone number. Users will not be prompted to link the accounts and will be instantly signed in to their existing account. The social account will be linked, allowing the user to sign in using either method in the future.
-  - **Manual account linking**: If the “Automatic account linking“ option is disabled, users will be prompted to link their social account to the existing account during the sign-in process. They can choose to link the accounts or create a new one.
+If the matching account already has a different identity from the same social provider, Logto stops the sign-in to avoid replacing that identity.
 
-    <img src="/img/assets/sign-in-social-linking.png" alt="Social account linking" />
+- If the account is eligible and **Automatically link accounts with the same identifier** is on, Logto links the social identity to the matching account.
+- If automatic linking is off, Logto asks the user whether to link the eligible account. When registration is open, the user can choose to create a separate account instead.
+- If there's no match, the user can create a new account when registration is open. If [registration is disabled](/end-user-flows/sign-up-and-sign-in/disable-user-registration), the user can't sign in with that unlinked identity.
 
-    ```mermaid
-    flowchart TD
-    A[Authenticate with social identity] --> B{{Social identity exists in Logto?}}
-    B -- Yes --> C[Signed in with existing account]
-    B -- No --> D{{Email/phone match any existing account?}}
-    D -- Yes --> E{{Automatic account linking enabled?}}
-    E -- Yes --> G[Link social identity to existing account]
-    G --> C
-    D -- No --> H[Create new account and sign in]
-    E -- No --> I{{Link social account?}}
-    I -- Yes --> G
-    I -- No --> H
-    ```
+For example, a user already has a Logto account with `alex@example.com`. They sign in with Facebook for the first time. If email sync is off and there's no matching phone number, Logto can't match the account by the address Facebook returns. The user could end up with a second account.
 
-:::note
-If a related account is located during the social sign-up process with an email or phone number that matches an existing account, and the user chooses not to link the accounts, the email or phone number will not be synced to the new account in Logto. This ensures that the email and phone number remain unique across all user accounts.
+<img
+  src="/img/assets/sign-in-social-linking.png"
+  alt="Choose whether to link the social identity to an existing account"
+/>
 
-If the email or phone number is a required sign-up identifier, the user will be prompted to provide another email or phone number during the sign-up process. See [Collect additional user profile](#collect-additional-user-profile-data) for more details.
-:::
+```mermaid
+flowchart TD
+    A[Authenticate with the provider] --> B{Social identity already linked?}
+    B -- Yes --> C[Sign in to the linked account]
+    B -- No --> D{Matching phone or synced email?}
+    D -- Yes --> K{Another identity from this provider already linked?}
+    K -- Yes --> J[Sign-in stops]
+    K -- No --> E{Automatic linking enabled?}
+    E -- Yes --> F[Link social identity]
+    E -- No --> G{User chooses to link?}
+    G -- Yes --> F
+    F --> C
+    G -- No --> H{Registration enabled?}
+    D -- No --> H
+    H -- Yes --> I[Continue sign-up]
+    H -- No --> J
+```
+
+If a user chooses a separate account, Logto leaves out any email address or phone number already in use. The user may need to [provide a different identifier](#collect-sign-up-identifiers) to finish sign-up.
 
 ## Collect additional user profile data \{#collect-additional-user-profile-data}
 
 ### Collect sign-up identifiers \{#collect-sign-up-identifiers}
 
-During the social sign-up process, depending on the mandatory sign-up identifiers (**email address**, **phone number** and **username**) settings you have configured, users may be prompted to provided additional verified information to complete the sign-up or sign-up process after getting authenticated with the social provider.
+In <CloudLink to="/sign-in-experience/sign-up-and-sign-in">Console > Sign-in & account > Sign-up and sign-in</CloudLink>, **Require users to provide missing sign-up identifier** controls whether social users must provide the [sign-up identifiers](/end-user-flows/sign-up-and-sign-in/sign-up) the connector didn't supply. If you turn this off, users can complete social registration without those identifiers.
 
-For example, **Email address** and **Username** has been set as the required sign-up identifiers:
+Suppose you require an email address for social sign-up. If the connector syncs an address that isn't in use, the user doesn't need to enter it again. If email sync is off or the provider returns no address, Logto asks the user to enter an email address and verify it with a code.
 
-1. **Sign-up with social identity which provides a verified email address**
+```mermaid
+flowchart TD
+    A[Continue social sign-up] --> B{Synced email available for the new account?}
+    B -- Yes --> C[Continue sign-up with this address]
+    B -- No --> D[Enter an email address]
+    D --> E[Verify the address with a code]
+    E --> F{Address already in use?}
+    F -- No --> C
+    F -- Yes --> G{Email verification code sign-in enabled?}
+    G -- Yes --> H[Offer to link the existing account]
+    G -- No --> D
+```
 
-   If a verified email address is provided by the social identity, the email address will be synced to the user profile and the user will be prompted to provide a username to complete the sign-up process.
+If the address is already in use, the next step depends on your sign-in methods. With email verification code sign-in enabled, the user can select **Link and continue** to use the existing account. Otherwise, they must verify a different address to create a new account.
 
-   ```mermaid
-   flowchart TD
-      A[Authenticate with social identity] --> B{{Contains verified email address?}}
-      B -- Yes --> C[Enter username]
-      C --> D[Successful sign-up]
-   ```
-
-2. **Sign-up with social identity which does not provide a verified email address**
-
-   If the social identity does not provide a verified email address, the user will be prompted to provide an email address during the sign-up process. The user must verify the email address by entering a verification code sent to the provided email address.
-
-   ```mermaid
-   flowchart TD
-      A[Authenticate with social identity] --> B{{Contains verified email address?}}
-      B -- No --> C[Enter email address]
-      C --> D[Enter verification code]
-      D --> E[Enter username]
-      E --> F[Successful sign-up]
-   ```
-
-3. **Sign-up with social identity which provides a registered email address**
-
-   If the social identity provides an email address that is already registered in the Logto system, the user will be prompted to link the social account to the existing account or create a new account. If the user selects to create a new account, they will be prompted to provide a new email address and verify it.
-
-   ```mermaid
-      flowchart TD
-       A[Authenticate with social identity] --> B{{Email address match any existing account?}}
-       B -- Yes --> C{{Link social account?}}
-       C -- Yes --> D[Link social identity to existing account]
-       D --> E[Successful sign-in]
-       C -- No --> F[Enter new email address]
-       F --> G[Enter verification code]
-       G --> H[Enter username]
-       H --> I[Successful sign-up]
-       B -- No --> H
-   ```
+If you accept **Email address or phone number**, a phone number from the connector can satisfy the requirement on its own. If you require both, Logto collects each missing identifier separately.
 
 ### Collect other user profile \{#collect-other-user-profile}
 
@@ -175,7 +181,7 @@ Set up profile collection through <CloudLink to="/sign-in-experience/collect-use
 
 Collecting sign-up identifiers (email, phone, username) differs from collecting other user profile data during social sign-in:
 
-- **Sign-up identifiers**: Required for both new and existing users because they're essential for user identification and notifications.
+- The **sign-up identifier** settings determine which email address, phone number, or username a user must provide.
 - **Other profile data** (e.g., full name, birthday): Only collected during new user registration since this information isn't critical for identification and can be gathered later using the Account API.
 
 :::
@@ -243,13 +249,13 @@ Logto allows you to add social login buttons to your website and initiate the so
 <details>
   <summary>
 
-### Why my emails or phone numbers are not populated after signing up with social? \{#why-my-emails-or-phone-numbers-are-not-populated-after-signing-up-with-social}
+### Why is the email address or phone number missing after social sign-up? \{#why-my-emails-or-phone-numbers-are-not-populated-after-signing-up-with-social}
 
 </summary>
 
-In Logto, the email address and phone number can be used as the sign-in identifier to uniquely identify users. Only verified email addresses and phone numbers are accepted as identifiers. If the social identity does not provide the `email_verified` or `phone_number_verified` claim, the email address or phone number will not be synced to the user profile. You can still find them under the social identities data in the user profile.
+Check whether the provider returned the address or number, whether the connector maps it to the user profile, and whether another account already uses it. Some connectors also check the provider's verification status.
 
-Support of unverified email or phone number as a user profile will be available soon.
+For email, check the connector's [email sync setting](#email-sync). An address can appear in the provider's response without becoming the user's primary email. To collect a verified address directly from the user, [require the missing email during sign-up](#collect-sign-up-identifiers).
 
 </details>
 
