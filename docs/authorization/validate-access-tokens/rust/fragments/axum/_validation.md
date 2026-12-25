@@ -1,5 +1,5 @@
-```rust title="middleware.rs"
-use crate::{AuthInfo, AuthorizationError, extract_bearer_token};
+```rust title="jwt_middleware.rs"
+use crate::lib::{AuthorizationError, extract_bearer_token};
 use crate::jwt_validator::JwtValidator;
 use axum::{
     extract::Request,
