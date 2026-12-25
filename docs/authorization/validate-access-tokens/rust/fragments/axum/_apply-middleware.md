@@ -13,7 +13,7 @@ use tower_http::cors::CorsLayer;
 
 mod lib;
 mod jwt_validator;
-mod middleware as jwt_middleware;
+mod jwt_middleware;
 
 use lib::AuthInfo;
 use jwt_validator::JwtValidator;
