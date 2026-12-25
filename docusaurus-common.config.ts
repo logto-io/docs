@@ -149,6 +149,7 @@ export const createCommonThemeConfig = (site: Site) => {
     site === forSite ? pathname : new URL(pathname, siteUrls[forSite]).href;
 
   return Object.freeze({
+    image: 'img/og-default.png',
     navbar: {
       logo: {
         alt: 'Logto Logo',
