@@ -15,6 +15,13 @@ type Env = {
   ASSETS: Fetcher;
 };
 
+type ResolvedCardTarget = {
+  readonly entry: OgManifestEntry;
+  readonly canonicalPath: string;
+  readonly cacheStorageControl: string;
+  readonly responseCacheControl: string;
+};
+
 const supportedLocales = new Set([
   'de',
   'en',
@@ -29,6 +36,8 @@ const supportedLocales = new Set([
 ]);
 
 const filenamePattern = /^(.+)\.([\da-z]{6,16})\.png$/;
+const staticFallbackImagePath = '/img/og-default.png';
+const fallbackCacheControl = 'public, max-age=300';
 
 const defaultCardEntry: OgManifestEntry = {
   title: 'Logto Documentation',
@@ -87,11 +96,13 @@ const resolveCardTarget = async ({
   pathSegments: readonly string[];
   env: Env;
   origin: string;
-}): Promise<{ entry: OgManifestEntry; cacheControl: string } | undefined> => {
+}): Promise<ResolvedCardTarget | undefined> => {
   if (pathSegments.length === 1 && pathSegments[0] === 'default.png') {
     return {
       entry: defaultCardEntry,
-      cacheControl: 'public, max-age=86400',
+      canonicalPath: '/og/default.png',
+      cacheStorageControl: 'public, max-age=86400',
+      responseCacheControl: 'public, max-age=86400',
     };
   }
 
@@ -121,11 +132,55 @@ const resolveCardTarget = async ({
     return undefined;
   }
 
+  const isCurrentHash = entry.hash === requestHash;
+
   return {
     entry,
-    cacheControl:
-      entry.hash === requestHash ? 'public, max-age=31536000, immutable' : 'public, max-age=3600',
+    // Always key edge cache by the manifest's canonical hash so arbitrary/outdated hashes cannot bypass cache
+    canonicalPath: `/og/${encodeURIComponent(entry.locale)}/${encodeURIComponent(docKey)}.${entry.hash}.png`,
+    cacheStorageControl: 'public, max-age=31536000, immutable',
+    responseCacheControl: isCurrentHash
+      ? 'public, max-age=31536000, immutable'
+      : 'public, max-age=3600',
   };
+};
+
+const buildResponseWithCacheControl = (
+  source: Response,
+  cacheControl: string,
+  method: string
+): Response => {
+  const headers = new Headers(source.headers);
+  headers.set('Cache-Control', cacheControl);
+
+  return method === 'HEAD'
+    ? new Response(null, { status: source.status, headers })
+    : new Response(source.body, { status: source.status, headers });
+};
+
+const serveStaticFallback = async (env: Env, origin: string, method: string): Promise<Response> => {
+  const fallbackResponse = await env.ASSETS.fetch(new URL(staticFallbackImagePath, origin));
+
+  if (!fallbackResponse.ok) {
+    return new Response('Service Unavailable', {
+      status: 503,
+      headers: { 'Cache-Control': 'no-store' },
+    });
+  }
+
+  const headers = new Headers({
+    'Content-Type': 'image/png',
+    'Cache-Control': fallbackCacheControl,
+  });
+  const contentLength = fallbackResponse.headers.get('Content-Length');
+
+  if (contentLength) {
+    headers.set('Content-Length', contentLength);
+  }
+
+  return method === 'HEAD'
+    ? new Response(null, { status: 200, headers })
+    : new Response(fallbackResponse.body, { status: 200, headers });
 };
 
 export const onRequest: PagesFunction<Env> = async (context) => {
@@ -139,16 +194,6 @@ export const onRequest: PagesFunction<Env> = async (context) => {
   }
 
   const url = new URL(request.url);
-  const cacheKey = new Request(`${url.origin}${url.pathname}`, { method: 'GET' });
-  const edgeCache = caches.default;
-  const cachedResponse = await edgeCache.match(cacheKey);
-
-  if (cachedResponse) {
-    return request.method === 'HEAD'
-      ? new Response(null, { status: cachedResponse.status, headers: cachedResponse.headers })
-      : cachedResponse;
-  }
-
   const rawPathParam = params.path;
   const pathSegments = Array.isArray(rawPathParam)
     ? rawPathParam
@@ -169,41 +214,52 @@ export const onRequest: PagesFunction<Env> = async (context) => {
     });
   }
 
-  const { entry, cacheControl } = target;
-  const fonts = await loadFontsForCard({
-    locale: entry.locale,
-    title: entry.title,
-    description: entry.description,
-    category: entry.category,
-  });
+  const { entry, canonicalPath, cacheStorageControl, responseCacheControl } = target;
+  const canonicalCacheKey = new Request(`${url.origin}${canonicalPath}`, { method: 'GET' });
+  const edgeCache = caches.default;
+  const cachedResponse = await edgeCache.match(canonicalCacheKey);
 
-  const rendered = new ImageResponse(
-    renderOgCard({
+  if (cachedResponse) {
+    return buildResponseWithCacheControl(cachedResponse, responseCacheControl, request.method);
+  }
+
+  try {
+    const fonts = await loadFontsForCard({
+      locale: entry.locale,
       title: entry.title,
       description: entry.description,
       category: entry.category,
-      locale: entry.locale,
-    }),
-    {
-      width: ogImageWidth,
-      height: ogImageHeight,
-      fonts,
-    }
-  );
+    });
 
-  const pngBuffer = await rendered.arrayBuffer();
-  const response = new Response(pngBuffer, {
-    status: 200,
-    headers: {
-      'Content-Type': 'image/png',
-      'Content-Length': String(pngBuffer.byteLength),
-      'Cache-Control': cacheControl,
-    },
-  });
+    const rendered = new ImageResponse(
+      renderOgCard({
+        title: entry.title,
+        description: entry.description,
+        category: entry.category,
+        locale: entry.locale,
+      }),
+      {
+        width: ogImageWidth,
+        height: ogImageHeight,
+        fonts,
+      }
+    );
 
-  context.waitUntil(edgeCache.put(cacheKey, response.clone()));
+    const pngBuffer = await rendered.arrayBuffer();
+    const canonicalResponse = new Response(pngBuffer, {
+      status: 200,
+      headers: {
+        'Content-Type': 'image/png',
+        'Content-Length': String(pngBuffer.byteLength),
+        'Cache-Control': cacheStorageControl,
+      },
+    });
 
-  return request.method === 'HEAD'
-    ? new Response(null, { status: 200, headers: response.headers })
-    : response;
+    context.waitUntil(edgeCache.put(canonicalCacheKey, canonicalResponse.clone()));
+
+    return buildResponseWithCacheControl(canonicalResponse, responseCacheControl, request.method);
+  } catch (error: unknown) {
+    console.error('Failed to render dynamic OG image; serving static fallback:', error);
+    return serveStaticFallback(env, url.origin, request.method);
+  }
 };

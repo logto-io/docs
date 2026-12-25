@@ -180,9 +180,9 @@ export const renderOgCard = ({
               backgroundColor: 'rgba(255, 255, 255, 0.14)',
               border: '1px solid rgba(255, 255, 255, 0.24)',
               color: 'rgba(255, 255, 255, 0.94)',
-              fontSize: '22px',
+              fontSize: '21px',
               lineHeight: '28px',
-              fontWeight: 600,
+              fontWeight: 700,
             }}
           >
             {category}

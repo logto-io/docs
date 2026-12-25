@@ -7,6 +7,8 @@ import { type FontOptions, type FontWeight } from '@cloudflare/pages-plugin-verc
 const legacyFontUserAgent =
   'Mozilla/5.0 (Macintosh; U; Intel Mac OS X 10_6_8; de-at) AppleWebKit/533.21.1 (KHTML, like Gecko) Version/5.0.5 Safari/533.21.1';
 
+const fontRequestTimeoutMs = 4000;
+
 const localeGoogleFontMap: Readonly<Record<string, string>> = {
   ja: 'Noto+Sans+JP',
   ko: 'Noto+Sans+KR',
@@ -18,7 +20,7 @@ const localeGoogleFontMap: Readonly<Record<string, string>> = {
 const fontUrlPattern = /src:\s*url\(([^)]+)\)\s*format\(["'](?:truetype|opentype)["']\)/;
 
 const getUniqueSubsetText = (segments: readonly string[]): string => {
-  // Always include `.` and `…` so Satori's `textOverflow: 'ellipsis'` glyph is guaranteed to exist.
+  // Always include `.` and `…` so Satori's ellipsis glyph is guaranteed to exist.
   const combined = [...segments, '.…'].join('');
   return Array.from(new Set(Array.from(combined)))
     .filter((char) => char.trim().length > 0 || char === ' ')
@@ -45,6 +47,7 @@ const fetchGoogleFontSubset = async ({
   const cssUrl = `https://fonts.googleapis.com/css2?family=${familyQuery}:wght@${weight}&text=${encodeURIComponent(text)}`;
   const cssResponse = await fetch(cssUrl, {
     headers: { 'User-Agent': legacyFontUserAgent },
+    signal: AbortSignal.timeout(fontRequestTimeoutMs),
     cf: { cacheTtl: 86_400, cacheEverything: true },
   });
 
@@ -60,6 +63,7 @@ const fetchGoogleFontSubset = async ({
   }
 
   const fontResponse = await fetch(fontUrl, {
+    signal: AbortSignal.timeout(fontRequestTimeoutMs),
     cf: { cacheTtl: 604_800, cacheEverything: true },
   });
 
@@ -86,9 +90,9 @@ export const loadFontsForCard = async ({
   description: string;
   category?: string;
 }): Promise<FontOptions[]> => {
-  const headingText = getUniqueSubsetText([title]);
+  // Share weight 700 across both the title and category pill to avoid an extra font-weight roundtrip.
+  const boldText = getUniqueSubsetText(category ? [title, category] : [title]);
   const bodyText = description ? getUniqueSubsetText([description]) : '';
-  const badgeText = category ? getUniqueSubsetText([category]) : '';
   const secondaryFamily = localeGoogleFontMap[locale];
 
   const requests: Array<Promise<FontOptions | undefined>> = [
@@ -96,7 +100,7 @@ export const loadFontsForCard = async ({
       familyQuery: 'Inter',
       fontName: 'Inter',
       weight: 700,
-      text: headingText,
+      text: boldText,
     }),
     ...(bodyText
       ? [
@@ -108,23 +112,13 @@ export const loadFontsForCard = async ({
           }),
         ]
       : []),
-    ...(badgeText
-      ? [
-          fetchGoogleFontSubset({
-            familyQuery: 'Inter',
-            fontName: 'Inter',
-            weight: 600,
-            text: badgeText,
-          }),
-        ]
-      : []),
     ...(secondaryFamily
       ? [
           fetchGoogleFontSubset({
             familyQuery: secondaryFamily,
             fontName: 'NotoSansLocale',
             weight: 700,
-            text: headingText,
+            text: boldText,
           }),
           ...(bodyText
             ? [
@@ -133,16 +127,6 @@ export const loadFontsForCard = async ({
                   fontName: 'NotoSansLocale',
                   weight: 400,
                   text: bodyText,
-                }),
-              ]
-            : []),
-          ...(badgeText
-            ? [
-                fetchGoogleFontSubset({
-                  familyQuery: secondaryFamily,
-                  fontName: 'NotoSansLocale',
-                  weight: 600,
-                  text: badgeText,
                 }),
               ]
             : []),

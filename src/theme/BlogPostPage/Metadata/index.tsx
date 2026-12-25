@@ -1,13 +1,16 @@
 import { useBlogPost } from '@docusaurus/plugin-content-blog/client';
 import { PageMetadata } from '@docusaurus/theme-common';
 import useDocusaurusContext from '@docusaurus/useDocusaurusContext';
+import { usePluginData } from '@docusaurus/useGlobalData';
 
 import {
   buildOgImageUrl,
   cleanMetaDescription,
   getOgImageDescription,
+  getPrecomputedOgHash,
   ogImageHeight,
   ogImageWidth,
+  ogPluginName,
 } from '@site/src/utils/og';
 
 export default function BlogPostPageMetadata(): JSX.Element {
@@ -16,6 +19,7 @@ export default function BlogPostPageMetadata(): JSX.Element {
     siteConfig: { url: siteUrl },
     i18n: { currentLocale },
   } = useDocusaurusContext();
+  const pluginData: unknown = usePluginData(ogPluginName, undefined, { failfast: false });
 
   const { title, description, date, tags, authors, frontMatter, permalink } = metadata;
   const { keywords } = frontMatter;
@@ -29,6 +33,7 @@ export default function BlogPostPageMetadata(): JSX.Element {
     permalink,
     title: resolvedTitle,
     description: ogDescription,
+    precomputedHash: getPrecomputedOgHash(pluginData, permalink),
   });
 
   return (

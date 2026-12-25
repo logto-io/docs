@@ -16,6 +16,8 @@ import {
   getSidebarCustomDescription,
   normalizeOgDocKey,
   ogManifestFilename,
+  ogPluginName,
+  type OgHashMap,
   type OgManifest,
   type OgManifestEntry,
 } from '../../src/utils/og';
@@ -117,7 +119,13 @@ const createManifestEntry = ({
       description,
       ...(distinctCategory ? { category: distinctCategory } : {}),
       locale,
-      hash: computeOgHash({ locale, permalink, title, description }),
+      hash: computeOgHash({
+        locale,
+        permalink,
+        title,
+        description,
+        category: distinctCategory,
+      }),
     },
   ] as const;
 };
@@ -186,9 +194,15 @@ const ogManifestGenerator: PluginConfig = (context) => {
   const manifestStore = new Map<string, OgManifest>();
 
   return {
-    name: 'og-manifest-generator',
-    async allContentLoaded({ allContent }) {
-      manifestStore.set(outDir, await buildManifestFromAllContent(allContent));
+    name: ogPluginName,
+    async allContentLoaded({ allContent, actions }) {
+      const manifest = await buildManifestFromAllContent(allContent);
+      manifestStore.set(outDir, manifest);
+
+      const hashMap: OgHashMap = Object.fromEntries(
+        Object.entries(manifest).map(([docKey, entry]) => [docKey, entry.hash])
+      );
+      actions.setGlobalData(hashMap);
     },
     async postBuild() {
       const manifest = manifestStore.get(outDir);

@@ -1,14 +1,17 @@
 import { useDoc } from '@docusaurus/plugin-content-docs/client';
 import { PageMetadata } from '@docusaurus/theme-common';
 import useDocusaurusContext from '@docusaurus/useDocusaurusContext';
+import { usePluginData } from '@docusaurus/useGlobalData';
 
 import {
   buildOgImageUrl,
   cleanMetaDescription,
   getOgImageDescription,
+  getPrecomputedOgHash,
   getSidebarCustomDescription,
   ogImageHeight,
   ogImageWidth,
+  ogPluginName,
 } from '@site/src/utils/og';
 
 export default function DocItemMetadata(): JSX.Element {
@@ -17,6 +20,7 @@ export default function DocItemMetadata(): JSX.Element {
     siteConfig: { url: siteUrl },
     i18n: { currentLocale },
   } = useDocusaurusContext();
+  const pluginData: unknown = usePluginData(ogPluginName, undefined, { failfast: false });
 
   const fallbackDescription = getSidebarCustomDescription(frontMatter);
   const metaDescription = cleanMetaDescription(metadata.description, fallbackDescription);
@@ -28,6 +32,7 @@ export default function DocItemMetadata(): JSX.Element {
     permalink: metadata.permalink,
     title: metadata.title,
     description: ogDescription,
+    precomputedHash: getPrecomputedOgHash(pluginData, metadata.permalink),
   });
 
   return (
