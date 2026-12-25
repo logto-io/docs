@@ -157,13 +157,7 @@ When enabled, Logto may issue a new refresh token when a client uses a refresh t
 :::note
 For public clients, it is highly recommended to keep refresh token rotation enabled for security reasons.
 
-Sender-constrained refresh tokens are bound to a client-held proof key or certificate. For regular SPAs, rotation issues a new refresh token but does not extend the refresh token's lifetime. The new refresh token inherits the remaining TTL of the previous refresh token.
-:::
-
-:::caution Refresh token chain lifetime
-Refresh tokens are associated with an app grant. The default Logto grant TTL is **180 days**. When the grant expires, refresh token requests fail and the refresh token can no longer be used to obtain new tokens, even if refresh token rotation is enabled.
-
-This means the practical maximum lifetime of a refresh-token-backed authorization is currently capped by the grant TTL, explicit revocation, or the refresh token's own expiration, whichever happens first.
+Sender-constrained refresh tokens are bound to a client-held proof key or certificate. Rotation never extends the [grant TTL](#grant-ttl).
 :::
 
 <Url href="https://blog.logto.io/understanding-refresh-token-rotation">
@@ -174,25 +168,49 @@ This means the practical maximum lifetime of a refresh-token-backed authorizatio
 
 _Availability: Native app, Traditional web, SPA; Default: 14 days; Maximum: 180 days_
 
-The duration for which a refresh token can be used to request new access tokens before it expires and becomes invalid. Token requests will extend the TTL of the refresh token to this value.
+`customClientMetadata.refreshTokenTtlInDays` sets the lifetime of a refresh token. For native and traditional web apps, a rotated refresh token gets a fresh TTL.
 
-Typically, a lower value is preferred.
+In two cases, the original expiration date stays fixed even if the [grant TTL](#grant-ttl) is longer than the refresh token TTL.
 
-:::note
-TTL refreshment is unavailable in single-page applications (SPAs) for security reasons. For SPAs, this setting controls the fixed refresh token lifetime from the original issuance time. Logto will not extend the TTL through token requests, and refresh token rotation does not prevent SPA refresh tokens from expiring.
+- In **SPAs**, when Logto rotates a refresh token that isn't sender-constrained, the replacement inherits the previous token's remaining lifetime (`remainingTTL`). For example, if Logto rotates a 14-day token after 10 days, the new token has 4 days left.
+- With **rotation disabled** (`rotateRefreshToken: false`), Logto keeps the original refresh token and its expiration date.
+
+### Grant TTL \{#grant-ttl}
+
+_Availability: Native app, Traditional web, SPA; Default: 180 days; Range: 1–365 days_
+
+A grant records a user's authorization for an application. The grant TTL sets how long that authorization can last, even if the app keeps rotating refresh tokens.
+
+In <CloudLink to="/applications">Console > Applications</CloudLink>, select your app and go to **Settings > Refresh token**. Set **Grant time to live (TTL) in days** to a whole number from **1 to 365**, or clear the field to restore the default.
+
+With the Management API, set `customClientMetadata.grantTtlInDays` when you create (`POST /api/applications`) or update (`PATCH /api/applications/:id`) an application.
+
+:::caution Updating application metadata
+When you include `customClientMetadata` in a PATCH request, Logto replaces the **entire object**. Read the current object with `GET /api/applications/:id`, change the fields you need, and send the full object back. Omitting `grantTtlInDays` from that object resets the grant TTL to 180 days. Omitting the entire object leaves the settings unchanged.
 :::
 
-:::caution Refresh token TTL and grant TTL
-Refresh token TTL is not the only expiration limit. Refresh tokens are tied to an app grant, and the default Logto grant TTL is **180 days**. When the grant expires, refresh token requests fail even if the refresh token would otherwise still be valid.
+Changes apply to **new grants only**. Shortening the TTL leaves existing grants and their expiration dates unchanged. To end an existing authorization immediately, [revoke the grant](/sessions/grants-management).
 
-For clients where token requests refresh the refresh token TTL, the grant TTL acts as the absolute maximum lifetime for the refresh token chain. For SPAs, the refresh token's fixed TTL may expire before the grant does.
-:::
+#### How long can an app refresh tokens? \{#refresh-token-lifetime}
 
-:::caution Refresh token and session binding
-When a refresh token is issued **without** the `offline_access` scope in the authorization request, it will be bound to the user session. The session has a fixed TTL of **14 days**. After the session expires, the refresh token becomes invalid regardless of its own TTL setting.
+Four limits determine how long an app can refresh tokens. Refresh requests stop working as soon as **any one** of these conditions is met.
 
-To ensure the refresh token TTL setting takes full effect, make sure to include the `offline_access` scope in your authorization request.
-:::
+| Limit               | When refresh requests stop working                                                                                                                                                                                                |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Grant TTL           | The grant expires, even if the app has rotated the refresh token.                                                                                                                                                                 |
+| Refresh token TTL   | The current refresh token expires.                                                                                                                                                                                                |
+| Session binding     | For tokens issued without `offline_access`, the [Logto session](/sessions/session-configs#session-ttl-configuration) expires or the user [signs out of Logto](/end-user-flows/sign-out#grant-lifetime-and-offline-access-impact). |
+| Explicit revocation | A user or admin revokes access, or Logto revokes the grant to enforce the [concurrent device limit](#max-allowed-grants-maxallowedgrants).                                                                                        |
+
+Suppose Logto issues a 7-day grant and a 14-day refresh token together. While the grant is active, introspection can report an `exp` 14 days after issuance. The token still stops working after 7 days, when the grant expires.
+
+#### What happens when a grant expires? \{#grant-expiration}
+
+- `POST /oidc/token` with `grant_type=refresh_token` fails with `invalid_grant`.
+- `/oidc/me` rejects opaque access tokens tied to the grant. Introspection returns `{ "active": false }` for the grant's opaque access tokens and refresh tokens.
+- Already-issued JWT API access tokens remain valid until their own `exp` when the resource server verifies them offline.
+
+Grant expiration doesn't force the user to sign in again. See [how browser sessions affect reauthorization](/sessions/session-configs#grant-expiration-and-reauthentication).
 
 ### Backchannel logout URI \{#backchannel-logout-uri}
 
