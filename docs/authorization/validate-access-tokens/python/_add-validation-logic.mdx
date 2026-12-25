@@ -17,18 +17,27 @@ export const frameworkContent = Object.freeze({
 We use [PyJWT](https://github.com/jpadilla/pyjwt) to validate JWTs. Install it if you haven't already:
 
 ```bash
-pip install pyjwt[crypto]
+pip install "pyjwt[crypto]"
 ```
 
 First, add these shared utilities to handle JWT validation:
 
 ```py title="jwt_validator.py"
 import jwt
-from jwt import PyJWKClient
+from jwt import PyJWK, PyJWKClient
 from typing import Dict, Any
 from auth_middleware import AuthInfo, AuthorizationError, JWKS_URI, ISSUER
 
 jwks_client = PyJWKClient(JWKS_URI)
+
+EC_ALGORITHMS = {'secp256r1': 'ES256', 'secp384r1': 'ES384'}
+
+def get_algorithm(signing_key: PyJWK) -> str:
+    """Get the allowed algorithm from the key, never from the token header"""
+    # Logto signs with ES384 by default, and with RS256 when the tenant uses an RSA key
+    if signing_key.key_type == 'RSA':
+        return 'RS256'
+    return EC_ALGORITHMS[signing_key.key.curve.name]
 
 def validate_jwt(token: str) -> Dict[str, Any]:
     """Validate JWT and return payload"""
@@ -38,7 +47,7 @@ def validate_jwt(token: str) -> Dict[str, Any]:
         payload = jwt.decode(
             token,
             signing_key.key,
-            algorithms=['RS256'],
+            algorithms=[get_algorithm(signing_key)],
             issuer=ISSUER,
             options={'verify_aud': False}  # We'll verify audience manually
         )
@@ -46,6 +55,8 @@ def validate_jwt(token: str) -> Dict[str, Any]:
         verify_payload(payload)
         return payload
 
+    except AuthorizationError:
+        raise  # Keep the status code set by verify_payload
     except jwt.InvalidTokenError as e:
         raise AuthorizationError(f'Invalid token: {str(e)}', 401)
     except Exception as e:
