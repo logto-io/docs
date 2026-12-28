@@ -14,45 +14,56 @@ export const frameworkContent = Object.freeze({
   'django-rest': <DjangoRestValidation />,
 });
 
-[PyJWT](https://github.com/jpadilla/pyjwt) を使用して JWT の検証を行います。まだインストールしていない場合は、次のコマンドでインストールしてください：
+JWT の検証には [PyJWT](https://github.com/jpadilla/pyjwt) を使用します。まだインストールしていない場合は、インストールしてください：
 
 ```bash
-pip install pyjwt[crypto]
+pip install "pyjwt[crypto]"
 ```
 
-まず、JWT 検証を処理するための共通ユーティリティを追加します：
+まず、JWT 検証を処理する次の共通ユーティリティを追加します：
 
 ```py title="jwt_validator.py"
 import jwt
-from jwt import PyJWKClient
+from jwt import PyJWK, PyJWKClient
 from typing import Dict, Any
 from auth_middleware import AuthInfo, AuthorizationError, JWKS_URI, ISSUER
 
 jwks_client = PyJWKClient(JWKS_URI)
 
+EC_ALGORITHMS = {'secp256r1': 'ES256', 'secp384r1': 'ES384'}
+
+def get_algorithm(signing_key: PyJWK) -> str:
+    """トークンヘッダーからではなく、キーから許可されたアルゴリズムを取得する"""
+    # Logto はデフォルトで ES384 を使用して署名し、テナントが RSA キーを使用する場合は RS256 を使用する
+    if signing_key.key_type == 'RSA':
+        return 'RS256'
+    return EC_ALGORITHMS[signing_key.key.curve.name]
+
 def validate_jwt(token: str) -> Dict[str, Any]:
-    """JWT を検証し、ペイロードを返す"""
+    """JWT を検証してペイロードを返す"""
     try:
         signing_key = jwks_client.get_signing_key_from_jwt(token)
 
         payload = jwt.decode(
             token,
             signing_key.key,
-            algorithms=['RS256'],
+            algorithms=[get_algorithm(signing_key)],
             issuer=ISSUER,
-            options={'verify_aud': False}  # オーディエンスは手動で検証します
+            options={'verify_aud': False}  # オーディエンス (Audience) は手動で検証する
         )
 
         verify_payload(payload)
         return payload
 
+    except AuthorizationError:
+        raise  # verify_payload で設定されたステータスコードを維持する
     except jwt.InvalidTokenError as e:
-        raise AuthorizationError(f'Invalid token: {str(e)}', 401)
+        raise AuthorizationError(f'無効なトークンです: {str(e)}', 401)
     except Exception as e:
-        raise AuthorizationError(f'Token validation failed: {str(e)}', 401)
+        raise AuthorizationError(f'トークンの検証に失敗しました: {str(e)}', 401)
 
 def create_auth_info(payload: Dict[str, Any]) -> AuthInfo:
-    """JWT ペイロードから AuthInfo を作成"""
+    """JWT ペイロードから AuthInfo を作成する"""
     scopes = payload.get('scope', '').split(' ') if payload.get('scope') else []
     audience = payload.get('aud', [])
     if isinstance(audience, str):
@@ -67,13 +78,13 @@ def create_auth_info(payload: Dict[str, Any]) -> AuthInfo:
     )
 
 def verify_payload(payload: Dict[str, Any]) -> None:
-    """権限モデルに基づいてペイロードを検証"""
-    # 権限モデルに基づく検証ロジックをここに実装してください
-    # 下記の権限モデルセクションで説明します
+    """権限モデルに基づいてペイロードを検証する"""
+    # 権限モデルに基づいて、ここに検証ロジックを実装する
+    # 以下の権限モデルのセクションで説明する
     pass
 ```
 
-次に、アクセストークンを検証するミドルウェアを実装します：
+次に、アクセス トークン (Access token) を検証するミドルウェアを実装します：
 
 {props.framework
 ? frameworkContent[props.framework]
@@ -88,82 +99,82 @@ def verify_payload(payload: Dict[str, Any]) -> None:
 </Tabs>
 }
 
-権限モデルに応じて、`jwt_validator.py` 内で適切な検証ロジックを実装してください：
+権限モデルに応じて、`jwt_validator.py` に適切な検証ロジックを実装します：
 
 <Tabs groupId="permission-models">
-<TabItem value="global-api-resources" label="グローバル API リソース">
+<TabItem value="global-api-resources" label="グローバル API リソース (API resources)">
 
 ```py title="jwt_validator.py"
 def verify_payload(payload: Dict[str, Any]) -> None:
-    """グローバル API リソース用のペイロードを検証"""
-    # オーディエンスクレームが API リソースインジケーターと一致するか確認
+    """グローバル API リソース (API resources) のペイロードを検証する"""
+    # オーディエンス (Audience) クレームが API リソースインジケーターと一致することを確認する
     audiences = payload.get('aud', [])
     if isinstance(audiences, str):
         audiences = [audiences]
 
     if 'https://your-api-resource-indicator' not in audiences:
-        raise AuthorizationError('Invalid audience')
+        raise AuthorizationError('オーディエンス (Audience) が無効です')
 
-    # グローバル API リソースに必要なスコープを確認
-    required_scopes = ['api:read', 'api:write']  # 実際に必要なスコープに置き換えてください
+    # グローバル API リソース (API resources) に必要なスコープを確認する
+    required_scopes = ['api:read', 'api:write']  # 実際に必要なスコープに置き換える
     scopes = payload.get('scope', '').split(' ') if payload.get('scope') else []
     if not all(scope in scopes for scope in required_scopes):
-        raise AuthorizationError('Insufficient scope')
+        raise AuthorizationError('スコープが不足しています')
 ```
 
 </TabItem>
-<TabItem value="organization-permissions" label="組織（非 API）権限">
+<TabItem value="organization-permissions" label="組織 (Organization) の権限 (API 以外)">
 
 ```py title="jwt_validator.py"
 def verify_payload(payload: Dict[str, Any]) -> None:
-    """組織権限用のペイロードを検証"""
-    # オーディエンスクレームが組織フォーマットと一致するか確認
+    """組織 (Organization) の権限 (permissions) に対するペイロードを検証する"""
+    # オーディエンス (Audience) クレームが組織の形式と一致することを確認する
     audiences = payload.get('aud', [])
     if isinstance(audiences, str):
         audiences = [audiences]
 
     has_org_audience = any(aud.startswith('urn:logto:organization:') for aud in audiences)
     if not has_org_audience:
-        raise AuthorizationError('Invalid audience for organization permissions')
+        raise AuthorizationError('組織の権限 (permissions) に対するオーディエンス (Audience) が無効です')
 
-    # 組織 ID がコンテキストと一致するか確認（リクエストコンテキストから取得する必要があります）
-    expected_org_id = 'your-organization-id'  # リクエストコンテキストから取得
+    # 組織 ID がコンテキストと一致することを確認する（リクエストコンテキストから取得する必要がある場合があります）
+    expected_org_id = 'your-organization-id'  # リクエストコンテキストから取得する
     expected_aud = f'urn:logto:organization:{expected_org_id}'
     if expected_aud not in audiences:
-        raise AuthorizationError('Organization ID mismatch')
+        raise AuthorizationError('組織 ID が一致しません')
 
-    # 必要な組織スコープを確認
-    required_scopes = ['invite:users', 'manage:settings']  # 実際に必要なスコープに置き換えてください
+    # 必要な組織スコープを確認する
+    required_scopes = ['invite:users', 'manage:settings']  # 実際に必要なスコープに置き換える
     scopes = payload.get('scope', '').split(' ') if payload.get('scope') else []
     if not all(scope in scopes for scope in required_scopes):
-        raise AuthorizationError('Insufficient organization scope')
+        raise AuthorizationError('組織のスコープが不足しています')
 ```
 
 </TabItem>
-<TabItem value="organization-level-api-resources" label="組織レベル API リソース">
+<TabItem value="organization-level-api-resources" label="組織レベルの API リソース (API resources)">
 
 ```py title="jwt_validator.py"
 def verify_payload(payload: Dict[str, Any]) -> None:
-    """組織レベル API リソース用のペイロードを検証"""
-    # オーディエンスクレームが API リソースインジケーターと一致するか確認
+    """組織レベルの API リソース (API resources) に対するペイロードを検証する"""
+    # オーディエンス (Audience) クレームが API リソースインジケーターと一致することを確認する
     audiences = payload.get('aud', [])
     if isinstance(audiences, str):
         audiences = [audiences]
 
     if 'https://your-api-resource-indicator' not in audiences:
-        raise AuthorizationError('Invalid audience for organization-level API resources')
+        raise AuthorizationError('組織レベルの API リソース (API resources) に対するオーディエンス (Audience) が無効です')
 
-    # 組織 ID がコンテキストと一致するか確認（リクエストコンテキストから取得する必要があります）
-    expected_org_id = 'your-organization-id'  # リクエストコンテキストから取得
+    # 組織 ID がコンテキストと一致することを確認する（リクエストコンテキストから取得する必要がある場合があります）
+    expected_org_id = 'your-organization-id'  # リクエストコンテキストから取得する
     org_id = payload.get('organization_id')
     if expected_org_id != org_id:
-        raise AuthorizationError('Organization ID mismatch')
+        raise AuthorizationError('組織 ID が一致しません')
 
-    # 組織レベル API リソースに必要なスコープを確認
-    required_scopes = ['api:read', 'api:write']  # 実際に必要なスコープに置き換えてください
+    # 組織レベルの API リソース (API resources) に必要なスコープを確認する
+    required_scopes = ['api:read', 'api:write']  # 実際に必要なスコープに置き換える
     scopes = payload.get('scope', '').split(' ') if payload.get('scope') else []
     if not all(scope in scopes for scope in required_scopes):
-        raise AuthorizationError('Insufficient organization-level API scopes')
+        raise AuthorizationError('組織レベルの API スコープが不足しています')
 ```
 
 </TabItem>

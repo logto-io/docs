@@ -7,6 +7,9 @@ app = Flask(__name__)
 @app.route('/api/protected', methods=['GET'])
 @verify_access_token
 def protected_endpoint():
-    # g.auth から認証 (Authentication) 情報へアクセス
+    # g.auth から認証情報にアクセス
     return jsonify({"auth": g.auth.to_dict()})
+
+if __name__ == '__main__':
+    app.run(debug=True)
 ```
