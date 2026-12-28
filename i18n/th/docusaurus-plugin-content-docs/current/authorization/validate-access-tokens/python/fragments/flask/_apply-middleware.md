@@ -9,4 +9,7 @@ app = Flask(__name__)
 def protected_endpoint():
     # เข้าถึงข้อมูลการยืนยันตัวตนจาก g.auth
     return jsonify({"auth": g.auth.to_dict()})
+
+if __name__ == '__main__':
+    app.run(debug=True)
 ```

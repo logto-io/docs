@@ -14,45 +14,56 @@ export const frameworkContent = Object.freeze({
   'django-rest': <DjangoRestValidation />,
 });
 
-Nous utilisons [PyJWT](https://github.com/jpadilla/pyjwt) pour valider les JWT. Installez-le si ce n'est pas déjà fait :
+Nous utilisons [PyJWT](https://github.com/jpadilla/pyjwt) pour valider les JWT. Installez-le si ce n’est pas déjà fait :
 
 ```bash
-pip install pyjwt[crypto]
+pip install "pyjwt[crypto]"
 ```
 
-Commencez par ajouter ces utilitaires partagés pour gérer la validation des JWT :
+Ajoutez d’abord ces utilitaires partagés pour gérer la validation des JWT :
 
 ```py title="jwt_validator.py"
 import jwt
-from jwt import PyJWKClient
+from jwt import PyJWK, PyJWKClient
 from typing import Dict, Any
 from auth_middleware import AuthInfo, AuthorizationError, JWKS_URI, ISSUER
 
 jwks_client = PyJWKClient(JWKS_URI)
 
+EC_ALGORITHMS = {'secp256r1': 'ES256', 'secp384r1': 'ES384'}
+
+def get_algorithm(signing_key: PyJWK) -> str:
+    """Obtenir l’algorithme autorisé à partir de la clé, jamais de l’en-tête du jeton"""
+    # Logto signe avec ES384 par défaut et avec RS256 lorsque le tenant utilise une clé RSA
+    if signing_key.key_type == 'RSA':
+        return 'RS256'
+    return EC_ALGORITHMS[signing_key.key.curve.name]
+
 def validate_jwt(token: str) -> Dict[str, Any]:
-    """Valider le JWT et retourner le payload"""
+    """Valider le JWT et renvoyer la charge utile"""
     try:
         signing_key = jwks_client.get_signing_key_from_jwt(token)
 
         payload = jwt.decode(
             token,
             signing_key.key,
-            algorithms=['RS256'],
+            algorithms=[get_algorithm(signing_key)],
             issuer=ISSUER,
-            options={'verify_aud': False}  # Nous vérifierons l'audience manuellement
+            options={'verify_aud': False}  # Nous vérifierons Audience (Audience) manuellement
         )
 
         verify_payload(payload)
         return payload
 
+    except AuthorizationError:
+        raise  # Conserver le code d’état défini par verify_payload
     except jwt.InvalidTokenError as e:
         raise AuthorizationError(f'Jeton invalide : {str(e)}', 401)
     except Exception as e:
         raise AuthorizationError(f'Échec de la validation du jeton : {str(e)}', 401)
 
 def create_auth_info(payload: Dict[str, Any]) -> AuthInfo:
-    """Créer AuthInfo à partir du payload JWT"""
+    """Créer AuthInfo à partir de la charge utile du JWT"""
     scopes = payload.get('scope', '').split(' ') if payload.get('scope') else []
     audience = payload.get('aud', [])
     if isinstance(audience, str):
@@ -67,13 +78,13 @@ def create_auth_info(payload: Dict[str, Any]) -> AuthInfo:
     )
 
 def verify_payload(payload: Dict[str, Any]) -> None:
-    """Vérifier le payload selon le modèle de permission"""
-    # Implémentez ici votre logique de vérification selon le modèle de permission
-    # Ceci sera détaillé dans la section sur les modèles de permission ci-dessous
+    """Vérifier la charge utile selon le modèle de permissions"""
+    # Implémentez ici votre logique de vérification selon le modèle de permissions
+    # Elle sera présentée dans la section consacrée aux modèles de permissions ci-dessous
     pass
 ```
 
-Ensuite, implémentez le middleware pour vérifier le jeton d’accès (Access token) :
+Implémentez ensuite le middleware pour vérifier le jeton d’accès :
 
 {props.framework
 ? frameworkContent[props.framework]
@@ -88,82 +99,82 @@ Ensuite, implémentez le middleware pour vérifier le jeton d’accès (Access t
 </Tabs>
 }
 
-Selon votre modèle de permission, implémentez la logique de vérification appropriée dans `jwt_validator.py` :
+Selon votre modèle de permissions, implémentez la logique de vérification appropriée dans `jwt_validator.py` :
 
 <Tabs groupId="permission-models">
 <TabItem value="global-api-resources" label="Ressources API globales">
 
 ```py title="jwt_validator.py"
 def verify_payload(payload: Dict[str, Any]) -> None:
-    """Vérifier le payload pour les ressources API globales"""
-    # Vérifier que la revendication d'audience correspond à votre indicateur de ressource API
+    """Vérifier la charge utile pour les ressources API globales"""
+    # Vérifier que la revendication (Claim) Audience (Audience) correspond à votre indicateur de ressource API
     audiences = payload.get('aud', [])
     if isinstance(audiences, str):
         audiences = [audiences]
 
     if 'https://your-api-resource-indicator' not in audiences:
-        raise AuthorizationError('Audience invalide')
+        raise AuthorizationError('Audience (Audience) invalide')
 
     # Vérifier les portées requises pour les ressources API globales
-    required_scopes = ['api:read', 'api:write']  # Remplacez par vos portées requises
+    required_scopes = ['api:read', 'api:write']  # Remplacez par les portées réellement requises
     scopes = payload.get('scope', '').split(' ') if payload.get('scope') else []
     if not all(scope in scopes for scope in required_scopes):
-        raise AuthorizationError('Portée insuffisante')
+        raise AuthorizationError('Portée (Scope) insuffisante')
 ```
 
 </TabItem>
-<TabItem value="organization-permissions" label="Permissions d’organisation (hors API)">
+<TabItem value="organization-permissions" label="Permissions d’organisation (non API)">
 
 ```py title="jwt_validator.py"
 def verify_payload(payload: Dict[str, Any]) -> None:
-    """Vérifier le payload pour les permissions d’organisation"""
-    # Vérifier que la revendication d'audience correspond au format d’organisation
+    """Vérifier la charge utile pour les permissions d’organisation"""
+    # Vérifier que la revendication (Claim) Audience (Audience) correspond au format d’organisation
     audiences = payload.get('aud', [])
     if isinstance(audiences, str):
         audiences = [audiences]
 
     has_org_audience = any(aud.startswith('urn:logto:organization:') for aud in audiences)
     if not has_org_audience:
-        raise AuthorizationError('Audience invalide pour les permissions d’organisation')
+        raise AuthorizationError('Audience (Audience) invalide pour les permissions d’organisation')
 
-    # Vérifier que l’ID d’organisation correspond au contexte (vous devrez peut-être l’extraire du contexte de la requête)
-    expected_org_id = 'your-organization-id'  # À extraire du contexte de la requête
+    # Vérifier que l’identifiant d’organisation correspond au contexte (vous devrez peut-être l’extraire du contexte de la requête)
+    expected_org_id = 'your-organization-id'  # Extraire du contexte de la requête
     expected_aud = f'urn:logto:organization:{expected_org_id}'
     if expected_aud not in audiences:
-        raise AuthorizationError('Incohérence de l’ID d’organisation')
+        raise AuthorizationError('L’identifiant de l’organisation ne correspond pas')
 
-    # Vérifier les portées requises pour l’organisation
-    required_scopes = ['invite:users', 'manage:settings']  # Remplacez par vos portées requises
+    # Vérifier les portées d’organisation requises
+    required_scopes = ['invite:users', 'manage:settings']  # Remplacez par les portées réellement requises
     scopes = payload.get('scope', '').split(' ') if payload.get('scope') else []
     if not all(scope in scopes for scope in required_scopes):
-        raise AuthorizationError('Portée d’organisation insuffisante')
+        raise AuthorizationError('Portée (Scope) d’organisation insuffisante')
 ```
 
 </TabItem>
-<TabItem value="organization-level-api-resources" label="Ressources API au niveau organisation">
+<TabItem value="organization-level-api-resources" label="Ressources API au niveau de l’organisation">
 
 ```py title="jwt_validator.py"
 def verify_payload(payload: Dict[str, Any]) -> None:
-    """Vérifier le payload pour les ressources API au niveau organisation"""
-    # Vérifier que la revendication d'audience correspond à votre indicateur de ressource API
+    """Vérifier la charge utile pour les ressources API au niveau de l’organisation"""
+    # Vérifier que la revendication (Claim) Audience (Audience) correspond à votre indicateur de ressource API
     audiences = payload.get('aud', [])
     if isinstance(audiences, str):
         audiences = [audiences]
 
     if 'https://your-api-resource-indicator' not in audiences:
-        raise AuthorizationError('Audience invalide pour les ressources API au niveau organisation')
+        raise AuthorizationError('Audience (Audience) invalide pour les ressources API au niveau de l’organisation')
 
-    # Vérifier que l’ID d’organisation correspond au contexte (vous devrez peut-être l’extraire du contexte de la requête)
-    expected_org_id = 'your-organization-id'  # À extraire du contexte de la requête
+    # Vérifier que l’identifiant d’organisation correspond au contexte (vous devrez peut-être l’extraire du contexte de la requête)
+    expected_org_id = 'your-organization-id'  # Extraire du contexte de la requête
     org_id = payload.get('organization_id')
     if expected_org_id != org_id:
-        raise AuthorizationError('Incohérence de l’ID d’organisation')
+        raise AuthorizationError('L’identifiant de l’organisation ne correspond pas')
 
-    # Vérifier les portées requises pour les ressources API au niveau organisation
-    required_scopes = ['api:read', 'api:write']  # Remplacez par vos portées requises
+    # Vérifier les portées requises pour les ressources API au niveau de l’organisation
+    required_scopes = ['api:read', 'api:write']  # Remplacez par les portées réellement requises
     scopes = payload.get('scope', '').split(' ') if payload.get('scope') else []
     if not all(scope in scopes for scope in required_scopes):
-        raise AuthorizationError('Portées API au niveau organisation insuffisantes')
+        raise AuthorizationError('Portée (Scope) insuffisante pour les ressources API au niveau de l’organisation')
 ```
 
 </TabItem>

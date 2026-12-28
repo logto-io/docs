@@ -17,42 +17,53 @@ export const frameworkContent = Object.freeze({
 Wir verwenden [PyJWT](https://github.com/jpadilla/pyjwt), um JWTs zu validieren. Installiere es, falls du es noch nicht getan hast:
 
 ```bash
-pip install pyjwt[crypto]
+pip install "pyjwt[crypto]"
 ```
 
-Füge zunächst diese gemeinsamen Hilfsfunktionen hinzu, um die JWT-Validierung zu handhaben:
+Füge zunächst diese gemeinsamen Hilfsfunktionen hinzu, um die JWT-Validierung durchzuführen:
 
 ```py title="jwt_validator.py"
 import jwt
-from jwt import PyJWKClient
+from jwt import PyJWK, PyJWKClient
 from typing import Dict, Any
 from auth_middleware import AuthInfo, AuthorizationError, JWKS_URI, ISSUER
 
 jwks_client = PyJWKClient(JWKS_URI)
 
+EC_ALGORITHMS = {'secp256r1': 'ES256', 'secp384r1': 'ES384'}
+
+def get_algorithm(signing_key: PyJWK) -> str:
+    """Ruft den zulässigen Algorithmus aus dem Schlüssel ab, niemals aus dem Token-Header."""
+    # Logto signiert standardmäßig mit ES384 und mit RS256, wenn der Mandant einen RSA-Schlüssel verwendet.
+    if signing_key.key_type == 'RSA':
+        return 'RS256'
+    return EC_ALGORITHMS[signing_key.key.curve.name]
+
 def validate_jwt(token: str) -> Dict[str, Any]:
-    """JWT validieren und Payload zurückgeben"""
+    """Validiert das JWT und gibt die Nutzlast zurück."""
     try:
         signing_key = jwks_client.get_signing_key_from_jwt(token)
 
         payload = jwt.decode(
             token,
             signing_key.key,
-            algorithms=['RS256'],
+            algorithms=[get_algorithm(signing_key)],
             issuer=ISSUER,
-            options={'verify_aud': False}  # Die Zielgruppe wird manuell überprüft
+            options={'verify_aud': False}  # Wir überprüfen die Zielgruppe (Audience) manuell.
         )
 
         verify_payload(payload)
         return payload
 
+    except AuthorizationError:
+        raise  # Den von verify_payload gesetzten Statuscode beibehalten.
     except jwt.InvalidTokenError as e:
         raise AuthorizationError(f'Ungültiges Token: {str(e)}', 401)
     except Exception as e:
         raise AuthorizationError(f'Token-Validierung fehlgeschlagen: {str(e)}', 401)
 
 def create_auth_info(payload: Dict[str, Any]) -> AuthInfo:
-    """AuthInfo aus JWT-Payload erstellen"""
+    """Erstellt AuthInfo aus der JWT-Nutzlast."""
     scopes = payload.get('scope', '').split(' ') if payload.get('scope') else []
     audience = payload.get('aud', [])
     if isinstance(audience, str):
@@ -67,13 +78,13 @@ def create_auth_info(payload: Dict[str, Any]) -> AuthInfo:
     )
 
 def verify_payload(payload: Dict[str, Any]) -> None:
-    """Payload basierend auf Berechtigungsmodell überprüfen"""
-    # Implementiere hier deine Überprüfungslogik basierend auf dem Berechtigungsmodell
-    # Dies wird im Abschnitt zu den Berechtigungsmodellen unten gezeigt
+    """Überprüft die Nutzlast anhand des Berechtigungsmodells."""
+    # Implementiere hier deine Überprüfungslogik entsprechend dem Berechtigungsmodell.
+    # Diese wird im folgenden Abschnitt zu Berechtigungsmodellen gezeigt.
     pass
 ```
 
-Implementiere anschließend die Middleware, um das Zugangstoken zu überprüfen:
+Implementiere anschließend die Middleware zur Überprüfung des Zugangstokens (Access token):
 
 {props.framework
 ? frameworkContent[props.framework]
@@ -88,15 +99,15 @@ Implementiere anschließend die Middleware, um das Zugangstoken zu überprüfen:
 </Tabs>
 }
 
-Implementiere gemäß deinem Berechtigungsmodell die entsprechende Überprüfungslogik in `jwt_validator.py`:
+Implementiere entsprechend deinem Berechtigungsmodell die passende Überprüfungslogik in `jwt_validator.py`:
 
 <Tabs groupId="permission-models">
-<TabItem value="global-api-resources" label="Globale API-Ressourcen">
+<TabItem value="global-api-resources" label="Globale API-Ressourcen (API resources)">
 
 ```py title="jwt_validator.py"
 def verify_payload(payload: Dict[str, Any]) -> None:
-    """Payload für globale API-Ressourcen überprüfen"""
-    # Überprüfe, ob der Audience-Claim mit deinem API-Ressourcenindikator übereinstimmt
+    """Überprüft die Nutzlast für globale API-Ressourcen."""
+    # Überprüfe, ob der Zielgruppenanspruch (Audience claim) mit deinem API-Ressourcenindikator übereinstimmt.
     audiences = payload.get('aud', [])
     if isinstance(audiences, str):
         audiences = [audiences]
@@ -104,20 +115,20 @@ def verify_payload(payload: Dict[str, Any]) -> None:
     if 'https://your-api-resource-indicator' not in audiences:
         raise AuthorizationError('Ungültige Zielgruppe')
 
-    # Überprüfe erforderliche Berechtigungen für globale API-Ressourcen
-    required_scopes = ['api:read', 'api:write']  # Ersetze durch deine tatsächlich benötigten Berechtigungen
+    # Überprüfe die erforderlichen Berechtigungen (Scopes) für globale API-Ressourcen.
+    required_scopes = ['api:read', 'api:write']  # Ersetze sie durch deine tatsächlich erforderlichen Berechtigungen (Scopes).
     scopes = payload.get('scope', '').split(' ') if payload.get('scope') else []
     if not all(scope in scopes for scope in required_scopes):
-        raise AuthorizationError('Unzureichende Berechtigung')
+        raise AuthorizationError('Unzureichende Berechtigungen')
 ```
 
 </TabItem>
-<TabItem value="organization-permissions" label="Organisation (nicht-API) Berechtigungen">
+<TabItem value="organization-permissions" label="Organisation (Organization) – Berechtigungen (non-API)">
 
 ```py title="jwt_validator.py"
 def verify_payload(payload: Dict[str, Any]) -> None:
-    """Payload für Organisationsberechtigungen überprüfen"""
-    # Überprüfe, ob der Audience-Claim dem Organisationsformat entspricht
+    """Überprüft die Nutzlast für Organisationsberechtigungen."""
+    # Überprüfe, ob der Zielgruppenanspruch (Audience claim) dem Organisationsformat entspricht.
     audiences = payload.get('aud', [])
     if isinstance(audiences, str):
         audiences = [audiences]
@@ -126,44 +137,44 @@ def verify_payload(payload: Dict[str, Any]) -> None:
     if not has_org_audience:
         raise AuthorizationError('Ungültige Zielgruppe für Organisationsberechtigungen')
 
-    # Überprüfe, ob die Organisations-ID mit dem Kontext übereinstimmt (ggf. aus dem Request-Kontext extrahieren)
-    expected_org_id = 'your-organization-id'  # Aus dem Request-Kontext extrahieren
+    # Überprüfe, ob die Organisations-ID mit dem Kontext übereinstimmt (du musst sie möglicherweise aus dem Anfragekontext extrahieren).
+    expected_org_id = 'your-organization-id'  # Aus dem Anfragekontext extrahieren.
     expected_aud = f'urn:logto:organization:{expected_org_id}'
     if expected_aud not in audiences:
         raise AuthorizationError('Organisations-ID stimmt nicht überein')
 
-    # Überprüfe erforderliche Organisationsberechtigungen
-    required_scopes = ['invite:users', 'manage:settings']  # Ersetze durch deine tatsächlich benötigten Berechtigungen
+    # Überprüfe die erforderlichen Organisationsberechtigungen (Scopes).
+    required_scopes = ['invite:users', 'manage:settings']  # Ersetze sie durch deine tatsächlich erforderlichen Berechtigungen (Scopes).
     scopes = payload.get('scope', '').split(' ') if payload.get('scope') else []
     if not all(scope in scopes for scope in required_scopes):
-        raise AuthorizationError('Unzureichende Organisationsberechtigung')
+        raise AuthorizationError('Unzureichende Organisationsberechtigungen')
 ```
 
 </TabItem>
-<TabItem value="organization-level-api-resources" label="Organisationsbezogene API-Ressourcen">
+<TabItem value="organization-level-api-resources" label="API-Ressourcen auf Organisationsebene (API resources)">
 
 ```py title="jwt_validator.py"
 def verify_payload(payload: Dict[str, Any]) -> None:
-    """Payload für organisationsbezogene API-Ressourcen überprüfen"""
-    # Überprüfe, ob der Audience-Claim mit deinem API-Ressourcenindikator übereinstimmt
+    """Überprüft die Nutzlast für API-Ressourcen auf Organisationsebene."""
+    # Überprüfe, ob der Zielgruppenanspruch (Audience claim) mit deinem API-Ressourcenindikator übereinstimmt.
     audiences = payload.get('aud', [])
     if isinstance(audiences, str):
         audiences = [audiences]
 
     if 'https://your-api-resource-indicator' not in audiences:
-        raise AuthorizationError('Ungültige Zielgruppe für organisationsbezogene API-Ressourcen')
+        raise AuthorizationError('Ungültige Zielgruppe für API-Ressourcen auf Organisationsebene')
 
-    # Überprüfe, ob die Organisations-ID mit dem Kontext übereinstimmt (ggf. aus dem Request-Kontext extrahieren)
-    expected_org_id = 'your-organization-id'  # Aus dem Request-Kontext extrahieren
+    # Überprüfe, ob die Organisations-ID mit dem Kontext übereinstimmt (du musst sie möglicherweise aus dem Anfragekontext extrahieren).
+    expected_org_id = 'your-organization-id'  # Aus dem Anfragekontext extrahieren.
     org_id = payload.get('organization_id')
     if expected_org_id != org_id:
         raise AuthorizationError('Organisations-ID stimmt nicht überein')
 
-    # Überprüfe erforderliche Berechtigungen für organisationsbezogene API-Ressourcen
-    required_scopes = ['api:read', 'api:write']  # Ersetze durch deine tatsächlich benötigten Berechtigungen
+    # Überprüfe die erforderlichen Berechtigungen (Scopes) für API-Ressourcen auf Organisationsebene.
+    required_scopes = ['api:read', 'api:write']  # Ersetze sie durch deine tatsächlich erforderlichen Berechtigungen (Scopes).
     scopes = payload.get('scope', '').split(' ') if payload.get('scope') else []
     if not all(scope in scopes for scope in required_scopes):
-        raise AuthorizationError('Unzureichende organisationsbezogene API-Berechtigungen')
+        raise AuthorizationError('Unzureichende Berechtigungen für API-Ressourcen auf Organisationsebene')
 ```
 
 </TabItem>
