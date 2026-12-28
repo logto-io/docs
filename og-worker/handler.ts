@@ -6,12 +6,12 @@ import {
   ogManifestFilename,
   type OgManifest,
   type OgManifestEntry,
-} from '../../src/utils/og';
+} from '../src/utils/og';
 
 import { renderOgCard } from './card';
 import { loadFontsForCard } from './fonts';
 
-type Env = {
+export type OgWorkerEnv = {
   ASSETS: Fetcher;
 };
 
@@ -35,7 +35,7 @@ const supportedLocales = new Set([
   'zh-TW',
 ]);
 
-const filenamePattern = /^(.+)\.([\da-z]{6,16})\.png$/;
+const hashedBaseNamePattern = /^(.+)\.([\da-z]{6,16})$/;
 const staticFallbackImagePath = '/img/og-default.png';
 const fallbackCacheControl = 'public, max-age=300';
 
@@ -50,8 +50,13 @@ const defaultCardEntry: OgManifestEntry = {
 // Bounded per-isolate cache (at most 10 supported locales per origin)
 const manifestCache = new Map<string, OgManifest>();
 
+const doesManifestMatchLocale = (manifest: OgManifest, locale: string): boolean => {
+  const firstEntry = Object.values(manifest)[0];
+  return Boolean(firstEntry && firstEntry.locale === locale);
+};
+
 const loadLocaleManifest = async (
-  env: Env,
+  env: OgWorkerEnv,
   origin: string,
   locale: string
 ): Promise<OgManifest | undefined> => {
@@ -62,30 +67,101 @@ const loadLocaleManifest = async (
     return cached;
   }
 
-  const candidatePaths =
-    locale === 'en'
-      ? [`/${ogManifestFilename}`]
-      : [`/${locale}/${ogManifestFilename}`, `/${ogManifestFilename}`];
+  const primaryPath =
+    locale === 'en' ? `/${ogManifestFilename}` : `/${locale}/${ogManifestFilename}`;
+  const primaryResponse = await env.ASSETS.fetch(new URL(primaryPath, origin));
 
-  const fetchFirstAvailable = async (index: number): Promise<OgManifest | undefined> => {
-    const candidatePath = candidatePaths[index];
+  if (primaryResponse.ok) {
+    const parsed = await primaryResponse.json<OgManifest>();
 
-    if (!candidatePath) {
-      return undefined;
-    }
-
-    const response = await env.ASSETS.fetch(new URL(candidatePath, origin));
-
-    if (response.ok) {
-      const parsed = await response.json<OgManifest>();
+    if (doesManifestMatchLocale(parsed, locale)) {
       manifestCache.set(cacheKey, parsed);
       return parsed;
     }
 
-    return fetchFirstAvailable(index + 1);
-  };
+    return undefined;
+  }
 
-  return fetchFirstAvailable(0);
+  // Never fall back or cache on transient 5xx / non-404 errors; throw so caller serves short-TTL fallback image.
+  if (primaryResponse.status !== 404) {
+    throw new Error(
+      `Failed to load ${primaryPath} from static assets (status ${primaryResponse.status})`
+    );
+  }
+
+  // Only when `/${locale}/og-manifest.json` returns 404 (e.g., local single-locale `docusaurus build --locale ja`
+  // which writes to root `/og-manifest.json`), check root manifest and verify its entries actually belong to `locale`.
+  if (locale === 'en') {
+    return undefined;
+  }
+
+  const rootResponse = await env.ASSETS.fetch(new URL(`/${ogManifestFilename}`, origin));
+
+  if (rootResponse.status === 404) {
+    return undefined;
+  }
+
+  if (!rootResponse.ok) {
+    throw new Error(
+      `Failed to load /${ogManifestFilename} from static assets (status ${rootResponse.status})`
+    );
+  }
+
+  const rootParsed = await rootResponse.json<OgManifest>();
+
+  if (!doesManifestMatchLocale(rootParsed, locale)) {
+    return undefined;
+  }
+
+  manifestCache.set(cacheKey, rootParsed);
+  return rootParsed;
+};
+
+const matchManifestEntry = (
+  manifest: OgManifest,
+  rawFilename: string
+): { docKey: string; entry: OgManifestEntry; isCurrentHash: boolean } | undefined => {
+  if (!rawFilename.endsWith('.png')) {
+    return undefined;
+  }
+
+  const baseName = rawFilename.slice(0, -4);
+  if (!baseName) {
+    return undefined;
+  }
+
+  // 1. Direct hashless lookup first (supports legacy `/img/og/<docKey>.png` and dotted keys like `_integrations_permit.io.png`)
+  const directDocKey = decodeURIComponent(baseName);
+  const directEntry = manifest[directDocKey];
+
+  if (directEntry) {
+    return {
+      docKey: directDocKey,
+      entry: directEntry,
+      isCurrentHash: false,
+    };
+  }
+
+  // 2. Hashed filename lookup (`<docKey>.<hash>.png`)
+  const match = hashedBaseNamePattern.exec(baseName);
+
+  if (!match) {
+    return undefined;
+  }
+
+  const [, rawDocKey = '', requestHash = ''] = match;
+  const docKey = decodeURIComponent(rawDocKey);
+  const entry = manifest[docKey];
+
+  if (!entry) {
+    return undefined;
+  }
+
+  return {
+    docKey,
+    entry,
+    isCurrentHash: entry.hash === requestHash,
+  };
 };
 
 const resolveCardTarget = async ({
@@ -94,7 +170,7 @@ const resolveCardTarget = async ({
   origin,
 }: {
   pathSegments: readonly string[];
-  env: Env;
+  env: OgWorkerEnv;
   origin: string;
 }): Promise<ResolvedCardTarget | undefined> => {
   if (pathSegments.length === 1 && pathSegments[0] === 'default.png') {
@@ -117,26 +193,23 @@ const resolveCardTarget = async ({
     return undefined;
   }
 
-  const match = filenamePattern.exec(rawFilename);
-
-  if (!match) {
-    return undefined;
-  }
-
-  const [, rawDocKey = '', requestHash = ''] = match;
-  const docKey = decodeURIComponent(rawDocKey);
   const manifest = await loadLocaleManifest(env, origin, locale);
-  const entry = manifest?.[docKey];
 
-  if (!entry || entry.locale !== locale) {
+  if (!manifest) {
     return undefined;
   }
 
-  const isCurrentHash = entry.hash === requestHash;
+  const matched = matchManifestEntry(manifest, rawFilename);
+
+  if (!matched || matched.entry.locale !== locale) {
+    return undefined;
+  }
+
+  const { docKey, entry, isCurrentHash } = matched;
 
   return {
     entry,
-    // Always key edge cache by the manifest's canonical hash so arbitrary/outdated hashes cannot bypass cache
+    // Always key edge cache by the manifest's canonical hash so legacy/outdated/arbitrary URLs share one cache entry
     canonicalPath: `/og/${encodeURIComponent(entry.locale)}/${encodeURIComponent(docKey)}.${entry.hash}.png`,
     cacheStorageControl: 'public, max-age=31536000, immutable',
     responseCacheControl: isCurrentHash
@@ -158,7 +231,11 @@ const buildResponseWithCacheControl = (
     : new Response(source.body, { status: source.status, headers });
 };
 
-const serveStaticFallback = async (env: Env, origin: string, method: string): Promise<Response> => {
+const serveStaticFallback = async (
+  env: OgWorkerEnv,
+  origin: string,
+  method: string
+): Promise<Response> => {
   const fallbackResponse = await env.ASSETS.fetch(new URL(staticFallbackImagePath, origin));
 
   if (!fallbackResponse.ok) {
@@ -183,8 +260,11 @@ const serveStaticFallback = async (env: Env, origin: string, method: string): Pr
     : new Response(fallbackResponse.body, { status: 200, headers });
 };
 
-export const onRequest: PagesFunction<Env> = async (context) => {
-  const { request, env, params } = context;
+export const handleOgImageRequest = async (
+  context: EventContext<OgWorkerEnv, string, Record<string, unknown>>,
+  pathSegments: readonly string[]
+): Promise<Response> => {
+  const { request, env } = context;
 
   if (request.method !== 'GET' && request.method !== 'HEAD') {
     return new Response('Method Not Allowed', {
@@ -194,36 +274,30 @@ export const onRequest: PagesFunction<Env> = async (context) => {
   }
 
   const url = new URL(request.url);
-  const rawPathParam = params.path;
-  const pathSegments = Array.isArray(rawPathParam)
-    ? rawPathParam
-    : typeof rawPathParam === 'string'
-      ? [rawPathParam]
-      : [];
-
-  const target = await resolveCardTarget({
-    pathSegments,
-    env,
-    origin: url.origin,
-  });
-
-  if (!target) {
-    return new Response('Not Found', {
-      status: 404,
-      headers: { 'Cache-Control': 'public, max-age=300' },
-    });
-  }
-
-  const { entry, canonicalPath, cacheStorageControl, responseCacheControl } = target;
-  const canonicalCacheKey = new Request(`${url.origin}${canonicalPath}`, { method: 'GET' });
-  const edgeCache = caches.default;
-  const cachedResponse = await edgeCache.match(canonicalCacheKey);
-
-  if (cachedResponse) {
-    return buildResponseWithCacheControl(cachedResponse, responseCacheControl, request.method);
-  }
 
   try {
+    const target = await resolveCardTarget({
+      pathSegments,
+      env,
+      origin: url.origin,
+    });
+
+    if (!target) {
+      return new Response('Not Found', {
+        status: 404,
+        headers: { 'Cache-Control': 'public, max-age=300' },
+      });
+    }
+
+    const { entry, canonicalPath, cacheStorageControl, responseCacheControl } = target;
+    const canonicalCacheKey = new Request(`${url.origin}${canonicalPath}`, { method: 'GET' });
+    const edgeCache = caches.default;
+    const cachedResponse = await edgeCache.match(canonicalCacheKey);
+
+    if (cachedResponse) {
+      return buildResponseWithCacheControl(cachedResponse, responseCacheControl, request.method);
+    }
+
     const fonts = await loadFontsForCard({
       locale: entry.locale,
       title: entry.title,

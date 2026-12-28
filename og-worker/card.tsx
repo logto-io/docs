@@ -1,6 +1,6 @@
 import { type ReactElement } from 'react';
 
-import { ogImageHeight, ogImageWidth } from '../../src/utils/og';
+import { ogImageHeight, ogImageWidth } from '../src/utils/og';
 
 const cjkCharacterPattern = /[\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF]/u;
 
