@@ -1,26 +1,26 @@
 ---
 id: post-first-factor-verification
-title: Verificação pós primeiro fator (Post first-factor verification)
-sidebar_label: Verificação pós primeiro fator (Post first-factor verification)
+title: Verificação após o primeiro fator
+sidebar_label: Verificação após o primeiro fator
 sidebar_position: 3
 ---
 
-# Verificação pós primeiro fator (Post first-factor verification)
+# Verificação após o primeiro fator
 
-A Ação de verificação pós primeiro fator oferece suporte à migração de usuários just-in-time de um sistema de senha legado.
+A Action de verificação após o primeiro fator oferece suporte à migração de usuários just-in-time de um sistema de senhas legado.
 
-Apesar do nome, esta Ação não é executada após todo primeiro fator bem-sucedido. Ela só é executada quando todas as condições a seguir são verdadeiras:
+Apesar do nome, essa Action não é executada após cada primeiro fator bem-sucedido. Ela é executada somente quando todas as condições a seguir são verdadeiras:
 
 - A interação da Experience API é `SignIn`.
-- O usuário enviou um nome de usuário, endereço de e-mail ou número de telefone com uma senha.
+- O usuário enviou um nome de usuário, endereço de email ou número de telefone com uma senha.
 - A verificação de senha local do Logto falhou.
-- Se o identificador pertence a um usuário Logto existente, esse usuário não está suspenso.
+- Se o identificador pertence a um usuário existente do Logto, esse usuário não está suspenso.
 
-Se a senha local for válida, o Logto continua sem executar a Ação. Tentativas de registro, esqueci a senha, login sem senha e usuários suspensos não a disparam.
+Se a senha local for válida, o Logto continua sem executar a Action. Tentativas de cadastro, recuperação de senha, login sem senha e tentativas de usuários suspensos não a acionam.
 
 ## Payload do evento \{#event-payload}
 
-O `event` tem este formato:
+O `event` tem esta estrutura:
 
 ```ts
 type PostFirstFactorVerificationEvent = {
@@ -40,20 +40,23 @@ type PostFirstFactorVerificationEvent = {
     avatar: string | null;
     customData: Record<string, unknown>;
     profile: Record<string, unknown>;
+    hasPassword: boolean;
   } | null;
   password: string;
 };
 ```
 
-`user` é `null` quando o identificador não pertence a um usuário Logto. Caso contrário, contém o contexto editável do perfil do usuário existente.
+`user` será `null` quando o identificador não pertencer a um usuário do Logto. Caso contrário, ele conterá o contexto do perfil editável do usuário existente.
+
+`hasPassword` é um retrato do estado no momento em que a Action é iniciada. Se o script não deve enviar a senha ao sistema legado para usuários que já têm uma senha local, retorne imediatamente quando `event.user?.hasPassword` for `true`. Como esse valor é um retrato do estado, ele não protege contra uma redefinição de senha que ocorra enquanto o script estiver em execução; use [`onlyIfNoPassword`](#prevent-overwriting-an-existing-password) para garantir isso.
 
 :::danger
-`event.password` é a senha em texto puro enviada pelo usuário. Envie-a apenas para o seu endpoint de autenticação legado confiável via HTTPS. Nunca registre, armazene, coloque em `customData`, inclua em um erro ou retorne da Ação.
+`event.password` é a senha em texto simples enviada pelo usuário. Envie-a somente ao seu endpoint confiável de autenticação legado por HTTPS. Nunca a registre em logs, armazene, coloque em `customData`, inclua em um erro nem retorne pela Action.
 :::
 
 ## Resultado \{#result}
 
-Após o sistema legado verificar as credenciais enviadas, retorne um destes resultados:
+Depois que o sistema legado verificar as credenciais enviadas, retorne um destes resultados:
 
 ```ts
 type ActionMfaVerification =
@@ -85,6 +88,7 @@ type PostFirstFactorVerificationResult =
   | {
       action: 'updateUser';
       passwordVerified: true;
+      onlyIfNoPassword?: boolean;
       user: ActionUserPatch;
       mfaVerifications?: ActionMfaVerification[];
     };
@@ -92,44 +96,64 @@ type PostFirstFactorVerificationResult =
 
 O resultado deve corresponder ao evento:
 
-- Quando `event.user` é `null`, retorne `createUser`.
-- Quando `event.user` está presente, retorne `updateUser`.
-- `passwordVerified` deve ser literalmente `true`.
-- `user` pode conter apenas os [campos de patch de usuário suportados](/developers/actions/configure-and-test-actions#supported-user-patch).
+- Quando `event.user` for `null`, retorne `createUser`.
+- Quando `event.user` estiver presente, retorne `updateUser`.
+- `passwordVerified` deve ter o valor literal `true`.
+- `user` pode conter somente os [campos de atualização de usuário compatíveis](/developers/actions/configure-and-test-actions#supported-user-patch).
+- `onlyIfNoPassword` é opcional e se aplica somente a `updateUser`; consulte [Impedir a substituição de uma senha existente](#prevent-overwriting-an-existing-password).
 
-Para um novo usuário, o Logto adiciona o identificador de login enviado quando o resultado não o inclui. A Ação não pode alterar o identificador enviado para outro valor. A comparação de e-mail é case-insensitive, números de telefone são comparados após normalização e nomes de usuário devem coincidir exatamente.
+Para um usuário novo, o Logto adiciona o identificador enviado para login se o resultado não o incluir. A Action não pode alterar o identificador enviado para um valor diferente. A comparação de emails não diferencia maiúsculas de minúsculas, os números de telefone são comparados após a normalização e os nomes de usuário devem corresponder exatamente.
 
-Quando o resultado é aceito, o Logto faz o hash da senha enviada com Argon2i e a salva como senha local do usuário. O script não deve gerar ou retornar um hash de senha.
+Quando o resultado é aceito e gravado, o Logto aplica hash à senha enviada com Argon2i e a salva como senha local do usuário. O script não deve gerar nem retornar um hash de senha.
 
-Retorne `undefined` quando o sistema legado rejeitar as credenciais. Um resultado vazio, malformado ou não suportado também é tratado como credenciais inválidas.
+Retorne `undefined` quando o sistema legado rejeitar as credenciais. Um resultado vazio, malformado ou incompatível também é tratado como credenciais inválidas.
+
+### Impedir a substituição de uma senha existente \{#prevent-overwriting-an-existing-password\}
+
+Defina `onlyIfNoPassword: true` em um resultado `updateUser` para gravar o resultado somente quando o usuário ainda não tiver uma senha local. Essa opção é recomendada para migrações únicas. Sem ela, `updateUser` sempre salva a senha enviada; portanto, uma redefinição de senha durante a execução da Action ou um login posterior com uma senha antiga ainda aceita pelo sistema legado substitui a nova senha pela antiga.
+
+`onlyIfNoPassword` deve ser um booleano quando estiver presente; qualquer outro tipo torna o resultado inválido. Omiti-lo ou defini-lo como `false` mantém o comportamento padrão de substituição, adequado para migrações que continuam sincronizando as senhas do sistema legado. A opção é ignorada em `createUser`, então uma única instrução de retorno pode atender a ambas as ações.
+
+Quando a opção é `true` e a condição não é atendida, o Logto não grava nada do resultado: a senha, o perfil, os dados personalizados e os fatores MFA são ignorados em conjunto, e nenhum evento `User.Data.Updated` é emitido.
+
+| Cenário com `onlyIfNoPassword: true`                                            | Resultado                                                                                                                                                                                                                                                                                                                                            |
+| ------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| O usuário não tem uma senha local                                               | O Logto grava o resultado e conclui o login.                                                                                                                                                                                                                                                                                                         |
+| O usuário já tem uma senha local quando a Action é iniciada                     | O login falha com credenciais inválidas. O log de auditoria da Action registra `password_already_set`.                                                                                                                                                                                                                                               |
+| O usuário redefine a senha enquanto a Action está em execução                   | A nova senha é mantida e o resultado não é gravado. O Logto verifica a senha enviada em relação à senha armazenada: se forem iguais, o login continua; caso contrário, falha com credenciais inválidas. O log de auditoria da Action registra `accepted` porque o resultado passou pela validação, e o log de verificação de senha registra a falha. |
+| Duas primeiras tentativas de login do mesmo usuário chegam quase ao mesmo tempo | A primeira conclui a migração. A segunda verifica a senha enviada em relação à senha salva e é bem-sucedida quando elas correspondem.                                                                                                                                                                                                                |
+
+:::warning
+No Logto OSS auto-hospedado, `onlyIfNoPassword` requer a versão 1.48.0 ou posterior. As versões anteriores ignoram o campo sem gerar erro e ainda substituem a senha local. Atualize antes de depender dessa opção.
+:::
 
 ### Migrar fatores MFA \{#migrate-mfa-factors\}
 
-Inclua `mfaVerifications` para migrar os fatores MFA existentes do usuário junto com a senha. O Logto adiciona os fatores aos fatores existentes do usuário e habilita MFA para a conta, então o mesmo login será desafiado por um dos fatores migrados quando MFA for exigido. O tipo de fator deve estar habilitado nas configurações de MFA da experiência de login para ser desafiado. Uma configuração `skipMfaOnSignIn` que o usuário ou um administrador já definiu na conta é mantida.
+Inclua `mfaVerifications` para transferir os fatores MFA existentes do usuário junto com a senha. O Logto adiciona os fatores aos fatores existentes do usuário e habilita MFA para a conta; assim, o mesmo login solicita um dos fatores migrados quando MFA for necessário. O tipo de fator precisa estar habilitado nas configurações de MFA da experiência de login para ser solicitado. Uma configuração `skipMfaOnSignIn` definida anteriormente pelo usuário ou por um administrador na conta é mantida.
 
-- **TOTP** — `{ type: 'Totp', secret }`. `secret` é um segredo TOTP em Base32. O Logto remove espaços em branco, converte para maiúsculas e adiciona padding Base32 antes de validar; o resultado deve ter de 16 a 32 caracteres. Um usuário pode ter apenas um fator TOTP.
-- **Códigos de backup** — `{ type: 'BackupCode', codes }`. `codes` deve conter de 1 a 10 códigos, cada um com 10 caracteres de `0-9` e `a-f`. Códigos migrados são armazenados como não usados, então envie apenas os códigos que ainda não foram usados no sistema legado. Códigos de backup não podem ser o único fator: o usuário já deve ter outro fator ou receber um no mesmo resultado.
-- **WebAuthn** — `{ type: 'WebAuthn', credentialId, publicKey, counter, transports?, agent?, name? }`. `credentialId` e `publicKey` são strings Base64URL sem padding; `publicKey` é a chave pública da credencial. Apenas credenciais registradas para o domínio em que o usuário faz login no Logto podem ser verificadas, então não migre passkeys registradas para outro domínio.
+- **TOTP** — `{ type: 'Totp', secret }`. `secret` é um segredo TOTP em Base32. O Logto remove espaços em branco, converte o valor para letras maiúsculas e adiciona o preenchimento Base32 antes de validá-lo; o resultado deve ter de 16 a 32 caracteres. Um usuário pode ter somente um fator TOTP.
+- **Códigos de backup** — `{ type: 'BackupCode', codes }`. `codes` deve conter de 1 a 10 códigos, cada um com 10 caracteres entre `0-9` e `a-f`. Os códigos migrados são armazenados como não utilizados; portanto, envie somente os códigos que ainda não foram utilizados no sistema legado. Códigos de backup não podem ser o único fator: o usuário precisa já ter outro fator ou receber um no mesmo resultado.
+- **WebAuthn** — `{ type: 'WebAuthn', credentialId, publicKey, counter, transports?, agent?, name? }`. `credentialId` e `publicKey` são strings Base64URL sem preenchimento; `publicKey` é a chave pública da credencial. Somente credenciais registradas para o domínio usado pelo usuário para entrar no Logto podem ser verificadas; portanto, não migre passkeys registradas para outro domínio.
 
-Um fator idêntico a um que o usuário já possui é ignorado: o mesmo segredo TOTP, uma credencial WebAuthn com o mesmo `credentialId` e `publicKey`, ou códigos de backup que já estão todos no conjunto do usuário, usados ou não. Um código já usado permanece usado.
+Um fator idêntico a um que o usuário já possui é ignorado: o mesmo segredo TOTP, uma credencial WebAuthn com os mesmos `credentialId` e `publicKey` ou códigos de backup que já estejam todos no conjunto do usuário, utilizados ou não. Um código usado anteriormente continua sendo considerado usado.
 
-Um fator conflitante faz o login falhar com um erro em vez de substituir o fator existente. Isso cobre um segredo TOTP diferente quando o usuário já tem TOTP, novos códigos de backup quando o conjunto existente do usuário ainda tem códigos não usados e uma credencial WebAuthn já registrada para este ou outro usuário. Quando todos os códigos de backup existentes foram usados, os códigos migrados substituem o conjunto esgotado. O erro não inclui nenhum valor de credencial.
+Um fator conflitante faz o login falhar com um erro, em vez de substituir o fator existente. Isso inclui um segredo TOTP diferente quando o usuário já tem TOTP, novos códigos de backup quando o conjunto existente do usuário ainda tem códigos não utilizados e uma credencial WebAuthn já registrada para este ou outro usuário. Quando todos os códigos de backup existentes tiverem sido usados, os códigos migrados substituem o conjunto esgotado. O erro não inclui nenhum valor de credencial.
 
 Se algum fator falhar na validação, todo o resultado é tratado como credenciais inválidas e nada é gravado.
 
 :::note
-Uma credencial WebAuthn migrada pode ser usada para MFA imediatamente, mas não pode ser usada para login com passkey até que o usuário complete o MFA com ela uma vez. Essa primeira verificação de MFA registra o domínio da credencial, que o login com passkey precisa para encontrá-la.
+Uma credencial WebAuthn migrada pode ser usada para MFA imediatamente, mas não pode ser usada para login com passkey até que o usuário conclua uma verificação MFA com ela uma vez. Essa primeira verificação MFA registra o domínio da credencial, necessário para que o login com passkey a encontre.
 :::
 
-Os fatores são gravados uma vez. Após uma migração bem-sucedida, logins posteriores verificam a senha local e esta Ação não é mais executada para esse usuário.
+Os fatores são gravados uma única vez. Após uma migração bem-sucedida, os logins posteriores verificam a senha local, e essa Action deixa de ser executada para esse usuário.
 
 :::danger
-`mfaVerifications` carrega credenciais de longa duração. Não registre o segredo TOTP, códigos de backup ou dados de credencial WebAuthn, não os inclua em erros ou retorne-os em qualquer lugar exceto em `mfaVerifications`.
+`mfaVerifications` contém credenciais de longa duração. Não registre em logs o segredo TOTP, os códigos de backup ou os dados da credencial WebAuthn, não os inclua em um erro nem os retorne em qualquer lugar que não seja `mfaVerifications`.
 :::
 
 ## Exemplo de migração \{#migration-example}
 
-Configure `LEGACY_VERIFY_URL` e `LEGACY_API_TOKEN` como variáveis de ambiente da Ação e adapte este script para sua API legada:
+Configure `LEGACY_VERIFY_URL` e `LEGACY_API_TOKEN` como variáveis de ambiente da Action e adapte este script à sua API legada:
 
 ```js
 const runAction = async ({ event, environmentVariables = {} }) => {
@@ -163,6 +187,7 @@ const runAction = async ({ event, environmentVariables = {} }) => {
   return {
     action: event.user ? 'updateUser' : 'createUser',
     passwordVerified: true,
+    onlyIfNoPassword: true,
     user: {
       ...(legacyUser.name && { name: legacyUser.name }),
       customData: {
@@ -173,6 +198,8 @@ const runAction = async ({ event, environmentVariables = {} }) => {
   };
 };
 ```
+
+O exemplo define `onlyIfNoPassword: true` para que uma senha antiga do sistema legado não substitua uma senha que o usuário já definiu. O Logto ignora esse campo quando o resultado cria um usuário.
 
 Se o usuário legado tiver fatores MFA, mapeie-os para o mesmo resultado:
 
@@ -203,33 +230,34 @@ const toActionMfaVerifications = (legacyUser) => [
 ];
 ```
 
-Adicione `mfaVerifications: toActionMfaVerifications(legacyUser)` ao resultado retornado. Omitir o campo quando o usuário legado não tiver fatores MFA.
+Adicione `mfaVerifications: toActionMfaVerifications(legacyUser)` ao resultado retornado. Omita o campo quando o usuário legado não tiver fatores MFA.
 
 O primeiro login aceito funciona da seguinte forma:
 
-1. A verificação de senha local falha, então o Logto executa a Ação.
-2. O script envia o identificador e a senha para o sistema legado.
+1. A verificação da senha local falha, então o Logto executa a Action.
+2. O script envia o identificador e a senha ao sistema legado.
 3. O sistema legado verifica as credenciais e o script retorna `createUser` ou `updateUser`.
-4. O Logto cria ou atualiza o usuário, armazena a senha enviada como uma nova credencial Argon2i local e grava quaisquer fatores MFA migrados.
-5. O usuário completa o MFA se necessário, incluindo um fator migrado, e o Logto conclui o login.
-6. Em logins posteriores, a senha local migrada é aceita, então esta Ação não é mais chamada para esse usuário.
+4. O Logto cria ou atualiza o usuário, armazena a senha enviada como uma nova credencial local Argon2i e grava todos os fatores MFA migrados.
+5. O usuário conclui MFA, se necessário, inclusive com um fator migrado, e o Logto conclui o login.
+6. Nos logins posteriores, a senha local migrada é aceita, então essa Action deixa de ser chamada para esse usuário.
 
 ## Limites de segurança \{#security-boundaries}
 
 :::warning
-Gravações de usuário, senha e MFA desta Ação ocorrem antes do MFA ser concluído. Se o usuário abandonar ou falhar no MFA, essas gravações permanecem.
+As gravações de usuário, senha e MFA feitas por essa Action ocorrem antes da conclusão de MFA. Se o usuário abandonar ou falhar em MFA, essas gravações permanecem.
 
-Um usuário criado por esta Ação também ignora proteções exclusivas de registro, incluindo listas de bloqueio de e-mail, regras de domínio apenas SSO, modo de cadastro desativado e verificações obrigatórias de perfil de registro. A proteção Sentinel e o MFA ainda se aplicam.
+Um usuário criado por essa Action também ignora verificações exclusivas de cadastro, incluindo listas de bloqueio de emails, regras de domínio que exigem SSO, modo de cadastro desabilitado e verificações obrigatórias de perfil no cadastro. A proteção Sentinel e MFA continuam se aplicando.
 :::
 
-Use estas salvaguardas:
+Use estas medidas de proteção:
 
-- Retorne `passwordVerified: true` apenas após o sistema legado ter verificado positivamente a senha exata enviada.
+- Retorne `passwordVerified: true` somente depois que o sistema legado tiver verificado positivamente a senha exata enviada.
+- Retorne `onlyIfNoPassword: true` para migrações únicas, para que uma senha antiga não substitua uma senha definida pelo usuário.
 - Mantenha o endpoint legado privado sempre que possível, exija autenticação de serviço, use HTTPS e aplique limitação de taxa.
-- Mantenha o patch de usuário retornado mínimo. Não copie identificadores ou dados de perfil não validados.
-- Trate segredos TOTP, códigos de backup e dados de credencial WebAuthn como credenciais. Não os registre, coloque em `customData` ou inclua em erros.
-- Teste criação de usuário desconhecido, atualização de usuário existente, colisões de identificador, usuários suspensos, migração e conflitos de MFA, falhas upstream e tentativas concorrentes.
+- Mantenha a atualização de usuário retornada mínima. Não copie identificadores nem dados de perfil não validados.
+- Trate segredos TOTP, códigos de backup e dados de credenciais WebAuthn como credenciais. Não os registre em logs, coloque em `customData` nem inclua em erros.
+- Teste a criação de usuários desconhecidos, a atualização de usuários existentes, colisões de identificadores, usuários suspensos, migração e conflitos de MFA, falhas upstream, tentativas simultâneas e uma redefinição de senha durante a execução da Action.
 - Monitore `Action.PostFirstFactorVerification` nos [logs de auditoria](/developers/audit-logs/event-types).
-- Mantenha a Ação habilitada apenas durante a migração, quando possível.
+- Mantenha a Action habilitada somente durante o período da migração, quando for viável.
 
 Se você puder exportar dados de usuários e hashes de senha compatíveis com antecedência, considere a [migração em massa de usuários](/user-management/user-migration).

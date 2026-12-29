@@ -1,26 +1,26 @@
 ---
 id: post-first-factor-verification
-title: Post-First-Faktor-Verifizierung
-sidebar_label: Post-First-Faktor-Verifizierung
+title: Nach der Verifizierung des ersten Faktors
+sidebar_label: Nach der Verifizierung des ersten Faktors
 sidebar_position: 3
 ---
 
-# Post-First-Faktor-Verifizierung
+# Nach der Verifizierung des ersten Faktors
 
-Die Post-First-Faktor-Verifizierungs-Action unterstützt die Just-in-Time-Benutzermigration aus einem alten Passwortsystem.
+Die Action „Nach der Verifizierung des ersten Faktors“ unterstützt die Just-in-Time-Migration von Benutzern aus einem älteren Passwortsystem.
 
-Trotz ihres Namens wird diese Action nicht nach jedem erfolgreichen ersten Faktor ausgeführt. Sie läuft nur, wenn alle folgenden Bedingungen erfüllt sind:
+Trotz ihres Namens wird diese Action nicht nach jeder erfolgreichen Verifizierung des ersten Faktors ausgeführt. Sie wird nur ausgeführt, wenn alle folgenden Bedingungen erfüllt sind:
 
-- Die Experience API-Interaktion ist `SignIn`.
-- Der Benutzer hat einen Benutzernamen, eine E-Mail-Adresse oder eine Telefonnummer mit einem Passwort eingereicht.
-- Die lokale Passwortüberprüfung von Logto ist fehlgeschlagen.
-- Wenn der Identifikator zu einem bestehenden Logto-Benutzer gehört, ist dieser Benutzer nicht gesperrt.
+- Die Interaktion mit der Experience API ist `SignIn`.
+- Der Benutzer hat einen Benutzernamen, eine E-Mail-Adresse oder eine Telefonnummer zusammen mit einem Passwort übermittelt.
+- Die lokale Passwortverifizierung von Logto ist fehlgeschlagen.
+- Wenn der Bezeichner zu einem bestehenden Logto-Benutzer gehört, ist dieser Benutzer nicht gesperrt.
 
-Wenn das lokale Passwort gültig ist, fährt Logto fort, ohne die Action auszuführen. Registrierung, Passwort vergessen, Anmeldung ohne Passwort und Versuche gesperrter Benutzer lösen sie nicht aus.
+Wenn das lokale Passwort gültig ist, fährt Logto fort, ohne die Action auszuführen. Registrierungsversuche, „Passwort vergessen“-Vorgänge, Anmeldungen ohne Passwort und Versuche gesperrter Benutzer lösen die Action nicht aus.
 
 ## Ereignis-Payload \{#event-payload}
 
-Das `event` hat folgende Struktur:
+`event` hat folgende Struktur:
 
 ```ts
 type PostFirstFactorVerificationEvent = {
@@ -40,20 +40,23 @@ type PostFirstFactorVerificationEvent = {
     avatar: string | null;
     customData: Record<string, unknown>;
     profile: Record<string, unknown>;
+    hasPassword: boolean;
   } | null;
   password: string;
 };
 ```
 
-`user` ist `null`, wenn der Identifikator keinem Logto-Benutzer gehört. Andernfalls enthält es den bearbeitbaren Profilkontext des bestehenden Benutzers.
+`user` ist `null`, wenn der Bezeichner nicht zu einem Logto-Benutzer gehört. Andernfalls enthält das Feld den bearbeitbaren Profilkontext des bestehenden Benutzers.
+
+`hasPassword` ist eine Momentaufnahme, die beim Start der Action erstellt wird. Wenn dein Skript das Passwort nicht an das ältere System senden soll, wenn Benutzer bereits ein lokales Passwort haben, gib frühzeitig zurück, wenn `event.user?.hasPassword` `true` ist. Da es sich um eine Momentaufnahme handelt, schützt dies nicht vor einer Passwortzurücksetzung während der Ausführung des Skripts. Verwende [`onlyIfNoPassword`](#prevent-overwriting-an-existing-password), um dies sicherzustellen.
 
 :::danger
-`event.password` ist das Klartext-Passwort, das vom Benutzer eingereicht wurde. Sende es nur an deinen vertrauenswürdigen Legacy-Authentifizierungs-Endpunkt über HTTPS. Logge es niemals, speichere es nicht, platziere es nicht in `customData`, füge es nicht in einen Fehler ein und gib es nicht aus der Action zurück.
+`event.password` ist das vom Benutzer übermittelte Klartextpasswort. Sende es ausschließlich über HTTPS an deinen vertrauenswürdigen älteren Authentifizierungs-Endpunkt. Protokolliere oder speichere es niemals, lege es nicht in `customData` ab, füge es keiner Fehlermeldung hinzu und gib es nicht aus der Action zurück.
 :::
 
 ## Ergebnis \{#result}
 
-Nachdem das Altsystem die eingereichten Zugangsdaten überprüft hat, gib eines dieser Ergebnisse zurück:
+Nachdem das ältere System die übermittelten Anmeldedaten verifiziert hat, gib eines dieser Ergebnisse zurück:
 
 ```ts
 type ActionMfaVerification =
@@ -85,6 +88,7 @@ type PostFirstFactorVerificationResult =
   | {
       action: 'updateUser';
       passwordVerified: true;
+      onlyIfNoPassword?: boolean;
       user: ActionUserPatch;
       mfaVerifications?: ActionMfaVerification[];
     };
@@ -95,41 +99,61 @@ Das Ergebnis muss zum Ereignis passen:
 - Wenn `event.user` `null` ist, gib `createUser` zurück.
 - Wenn `event.user` vorhanden ist, gib `updateUser` zurück.
 - `passwordVerified` muss den Literalwert `true` haben.
-- `user` darf nur die [unterstützten Benutzer-Patch-Felder](/developers/actions/configure-and-test-actions#supported-user-patch) enthalten.
+- `user` darf nur die [unterstützten Felder für Benutzer-Patches](/developers/actions/configure-and-test-actions#supported-user-patch) enthalten.
+- `onlyIfNoPassword` ist optional und gilt nur für `updateUser`. Weitere Informationen findest du unter [Überschreiben eines bestehenden Passworts verhindern](#prevent-overwriting-an-existing-password).
 
-Für einen neuen Benutzer fügt Logto den eingereichten Anmelde-Identifikator hinzu, wenn das Ergebnis ihn nicht enthält. Die Action kann den eingereichten Identifikator nicht auf einen anderen Wert ändern. Ein E-Mail-Vergleich ist nicht groß-/kleinschreibungssensitiv, Telefonnummern werden nach Normalisierung verglichen und Benutzernamen müssen exakt übereinstimmen.
+Bei einem neuen Benutzer fügt Logto den übermittelten Anmeldebezeichner hinzu, wenn das Ergebnis ihn nicht enthält. Die Action kann den übermittelten Bezeichner nicht in einen anderen Wert ändern. E-Mail-Adressen werden ohne Beachtung der Groß- und Kleinschreibung verglichen, Telefonnummern nach der Normalisierung und Benutzernamen müssen genau übereinstimmen.
 
-Wenn das Ergebnis akzeptiert wird, hasht Logto das eingereichte Passwort mit Argon2i und speichert es als lokales Passwort des Benutzers. Das Skript darf keinen Passwort-Hash generieren oder zurückgeben.
+Wenn das Ergebnis akzeptiert und gespeichert wird, hasht Logto das übermittelte Passwort mit Argon2i und speichert es als lokales Passwort des Benutzers. Das Skript darf keinen Passwort-Hash erstellen oder zurückgeben.
 
-Gib `undefined` zurück, wenn das Altsystem die Zugangsdaten ablehnt. Ein leeres, fehlerhaftes oder nicht unterstütztes Ergebnis wird ebenfalls als ungültige Zugangsdaten behandelt.
+Gib `undefined` zurück, wenn das ältere System die Anmeldedaten ablehnt. Ein leeres, fehlerhaftes oder nicht unterstütztes Ergebnis wird ebenfalls als ungültige Anmeldedaten behandelt.
+
+### Überschreiben eines bestehenden Passworts verhindern \{#prevent-overwriting-an-existing-password\}
+
+Setze `onlyIfNoPassword: true` in einem `updateUser`-Ergebnis, damit das Ergebnis nur gespeichert wird, wenn der Benutzer noch kein lokales Passwort hat. Dies wird für einmalige Migrationen empfohlen. Ohne diese Option speichert `updateUser` immer das übermittelte Passwort. Dadurch wird bei einer Passwortzurücksetzung während der Action oder bei einer späteren Anmeldung mit einem alten Passwort, das vom älteren System weiterhin akzeptiert wird, das neue Passwort durch das alte ersetzt.
+
+`onlyIfNoPassword` muss, falls angegeben, ein boolescher Wert sein. Jeder andere Typ macht das Ergebnis ungültig. Wenn du die Option weglässt oder auf `false` setzt, bleibt das standardmäßige Überschreibungsverhalten erhalten. Das eignet sich für Migrationen, bei denen Passwörter weiterhin mit dem älteren System synchronisiert werden. Bei `createUser` wird die Option ignoriert, sodass dieselbe Rückgabeanweisung für beide Aktionen verwendet werden kann.
+
+Wenn die Option `true` ist und die Bedingung nicht erfüllt ist, speichert Logto nichts aus dem Ergebnis: Passwort, Profil, benutzerdefinierte Daten und MFA-Faktoren werden gemeinsam übersprungen, und es wird kein `User.Data.Updated`-Ereignis ausgegeben.
+
+| Szenario mit `onlyIfNoPassword: true`                                  | Ergebnis                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Der Benutzer hat kein lokales Passwort                                 | Logto speichert das Ergebnis und schließt die Anmeldung ab.                                                                                                                                                                                                                                                                                                                                                                                |
+| Der Benutzer hat bereits ein lokales Passwort, wenn die Action startet | Die Anmeldung schlägt mit ungültigen Anmeldedaten fehl. Das Audit-Log der Action erfasst `password_already_set`.                                                                                                                                                                                                                                                                                                                           |
+| Der Benutzer setzt sein Passwort zurück, während die Action läuft      | Das neue Passwort bleibt erhalten und das Ergebnis wird nicht gespeichert. Logto verifiziert das übermittelte Passwort anhand des gespeicherten Passworts: Stimmen sie überein, wird die Anmeldung fortgesetzt. Andernfalls schlägt sie mit ungültigen Anmeldedaten fehl. Das Audit-Log der Action erfasst `accepted`, da das Ergebnis die Validierung bestanden hat; das Passwortverifizierungs-Log erfasst den fehlgeschlagenen Versuch. |
+| Zwei erste Anmeldungen desselben Benutzers erfolgen fast gleichzeitig  | Die erste Anmeldung schließt die Migration ab. Bei der zweiten Anmeldung wird das übermittelte Passwort anhand des gespeicherten Passworts verifiziert. Sie ist erfolgreich, wenn die Passwörter übereinstimmen.                                                                                                                                                                                                                           |
+
+:::warning
+Bei selbst gehostetem Logto OSS setzt `onlyIfNoPassword` Version 1.48.0 oder höher voraus. Frühere Versionen ignorieren das Feld ohne Fehlermeldung und überschreiben weiterhin das lokale Passwort. Führe ein Upgrade durch, bevor du dich auf diese Option verlässt.
+:::
 
 ### MFA-Faktoren migrieren \{#migrate-mfa-factors\}
 
-Füge `mfaVerifications` hinzu, um die bestehenden MFA-Faktoren des Benutzers zusammen mit dem Passwort zu übernehmen. Logto fügt die Faktoren zu den bestehenden Faktoren des Benutzers hinzu und aktiviert MFA für das Konto, sodass bei erforderlicher MFA dieselbe Anmeldung für einen der migrierten Faktoren herausgefordert wird. Der Faktor-Typ muss in den MFA-Einstellungen der Anmeldeerfahrung aktiviert sein, um herausgefordert zu werden. Eine Einstellung `skipMfaOnSignIn`, die der Benutzer oder ein Admin bereits für das Konto gesetzt hat, bleibt erhalten.
+Füge `mfaVerifications` hinzu, um die bestehenden MFA-Faktoren des Benutzers zusammen mit dem Passwort zu übernehmen. Logto fügt die Faktoren zu den bereits vorhandenen Faktoren des Benutzers hinzu und aktiviert MFA für das Konto. Wenn MFA erforderlich ist, wird daher bei derselben Anmeldung eine Abfrage für einen der migrierten Faktoren angezeigt. Der Faktortyp muss in den MFA-Einstellungen der Anmeldeerfahrung aktiviert sein, damit er abgefragt wird. Eine Einstellung `skipMfaOnSignIn`, die der Benutzer oder ein Administrator bereits für das Konto festgelegt hat, bleibt erhalten.
 
-- **TOTP** — `{ type: 'Totp', secret }`. `secret` ist ein Base32-TOTP-Geheimnis. Logto entfernt Leerzeichen, wandelt es in Großbuchstaben um und fügt Base32-Padding hinzu, bevor es validiert wird; das Ergebnis muss 16 bis 32 Zeichen lang sein. Ein Benutzer kann nur einen TOTP-Faktor haben.
-- **Backup-Codes** — `{ type: 'BackupCode', codes }`. `codes` muss 1 bis 10 Codes enthalten, jeweils 10 Zeichen aus `0-9` und `a-f`. Migrierte Codes werden als unbenutzt gespeichert, daher übergib nur die Codes, die im Altsystem noch unbenutzt sind. Backup-Codes können nicht der einzige Faktor sein: Der Benutzer muss bereits einen anderen Faktor haben oder einen im selben Ergebnis erhalten.
-- **WebAuthn** — `{ type: 'WebAuthn', credentialId, publicKey, counter, transports?, agent?, name? }`. `credentialId` und `publicKey` sind ungepolsterte Base64URL-Strings; `publicKey` ist der öffentliche Schlüssel der Anmeldeinformationen. Nur Anmeldeinformationen, die für die Domain registriert sind, mit der sich der Benutzer bei Logto anmeldet, können verifiziert werden. Migriere daher keine Passkeys, die für eine andere Domain registriert wurden.
+- **TOTP** — `{ type: 'Totp', secret }`. `secret` ist ein Base32-TOTP-Geheimnis. Logto entfernt Leerzeichen, wandelt den Wert in Großbuchstaben um und ergänzt Base32-Padding, bevor es ihn validiert. Das Ergebnis muss 16 bis 32 Zeichen lang sein. Ein Benutzer kann nur einen TOTP-Faktor haben.
+- **Backup-Codes** — `{ type: 'BackupCode', codes }`. `codes` muss 1 bis 10 Codes enthalten, die jeweils aus 10 Zeichen bestehen, die aus `0-9` und `a-f` stammen. Migrierte Codes werden als unbenutzt gespeichert. Übergib daher nur Codes, die im älteren System noch unbenutzt sind. Backup-Codes können nicht der einzige Faktor sein: Der Benutzer muss bereits einen anderen Faktor haben oder im selben Ergebnis einen erhalten.
+- **WebAuthn** — `{ type: 'WebAuthn', credentialId, publicKey, counter, transports?, agent?, name? }`. `credentialId` und `publicKey` sind ungepolsterte Base64URL-Zeichenfolgen; `publicKey` ist der öffentliche Schlüssel des Anmeldedatensatzes. Es können nur Anmeldedatensätze verifiziert werden, die für die Domain registriert wurden, mit der sich der Benutzer bei Logto anmeldet. Migriere daher keine Passkeys, die für eine andere Domain registriert wurden.
 
-Ein Faktor, der mit einem bereits vorhandenen Faktor des Benutzers identisch ist, wird übersprungen: dasselbe TOTP-Geheimnis, eine WebAuthn-Anmeldeinformation mit demselben `credentialId` und `publicKey` oder Backup-Codes, die alle bereits im Set des Benutzers sind, egal ob verwendet oder nicht. Ein zuvor verwendeter Code bleibt verwendet.
+Ein Faktor, der mit einem Faktor identisch ist, den der Benutzer bereits hat, wird übersprungen: dasselbe TOTP-Geheimnis, ein WebAuthn-Anmeldedatensatz mit derselben `credentialId` und demselben `publicKey` oder Backup-Codes, die alle bereits im Bestand des Benutzers enthalten sind, unabhängig davon, ob sie verwendet wurden. Ein bereits verwendeter Code bleibt weiterhin verwendet.
 
-Ein widersprüchlicher Faktor führt dazu, dass die Anmeldung mit einem Fehler fehlschlägt, anstatt den bestehenden Faktor zu ersetzen. Dies betrifft ein anderes TOTP-Geheimnis, wenn der Benutzer bereits TOTP hat, neue Backup-Codes, wenn das bestehende Set des Benutzers noch unbenutzte Codes enthält, und eine WebAuthn-Anmeldeinformation, die bereits für diesen oder einen anderen Benutzer registriert ist. Wenn alle bestehenden Backup-Codes verwendet wurden, ersetzen migrierte Codes das erschöpfte Set. Der Fehler enthält keinen Anmeldewert.
+Ein widersprüchlicher Faktor führt zu einem Fehler bei der Anmeldung, statt den vorhandenen Faktor zu ersetzen. Dazu gehören ein anderes TOTP-Geheimnis, wenn der Benutzer bereits TOTP verwendet, neue Backup-Codes, wenn der bestehende Satz des Benutzers noch unbenutzte Codes enthält, und ein WebAuthn-Anmeldedatensatz, der bereits für diesen oder einen anderen Benutzer registriert ist. Wenn alle vorhandenen Backup-Codes verwendet wurden, ersetzen migrierte Codes den aufgebrauchten Satz. Die Fehlermeldung enthält keinen Anmeldedatenwert.
 
-Wenn ein Faktor die Validierung nicht besteht, wird das gesamte Ergebnis als ungültige Zugangsdaten behandelt und nichts wird geschrieben.
+Wenn ein Faktor die Validierung nicht besteht, wird das gesamte Ergebnis als ungültige Anmeldedaten behandelt und nichts gespeichert.
 
 :::note
-Eine migrierte WebAuthn-Anmeldeinformation kann sofort für MFA verwendet werden, aber sie kann erst für die Passkey-Anmeldung verwendet werden, nachdem der Benutzer einmal MFA damit abgeschlossen hat. Diese erste MFA-Verifizierung zeichnet die Domain der Anmeldeinformation auf, die für die Passkey-Anmeldung benötigt wird.
+Ein migrierter WebAuthn-Anmeldedatensatz kann sofort für MFA verwendet werden. Für die Passkey-Anmeldung kann er jedoch erst verwendet werden, nachdem der Benutzer einmal MFA damit abgeschlossen hat. Bei dieser ersten MFA-Verifizierung wird die Domain des Anmeldedatensatzes erfasst, die für die Passkey-Anmeldung benötigt wird, um ihn zu finden.
 :::
 
-Die Faktoren werden einmalig geschrieben. Nach einer erfolgreichen Migration werden spätere Anmeldungen mit dem lokalen Passwort überprüft und diese Action wird für diesen Benutzer nicht mehr ausgeführt.
+Die Faktoren werden einmal gespeichert. Nach einer erfolgreichen Migration wird das lokale Passwort bei späteren Anmeldungen verifiziert und diese Action für den Benutzer nicht mehr ausgeführt.
 
 :::danger
-`mfaVerifications` enthält langlebige Zugangsdaten. Logge das TOTP-Geheimnis, die Backup-Codes oder WebAuthn-Anmeldedaten nicht, füge sie nicht in einen Fehler ein und gib sie nirgendwo außer in `mfaVerifications` zurück.
+`mfaVerifications` enthält langfristig gültige Anmeldedaten. Protokolliere weder das TOTP-Geheimnis noch Backup-Codes oder WebAuthn-Anmeldedatendaten, füge sie keiner Fehlermeldung hinzu und gib sie an keiner anderen Stelle als in `mfaVerifications` zurück.
 :::
 
 ## Migrationsbeispiel \{#migration-example}
 
-Konfiguriere `LEGACY_VERIFY_URL` und `LEGACY_API_TOKEN` als Action-Umgebungsvariablen und passe dann dieses Skript an deine Legacy-API an:
+Konfiguriere `LEGACY_VERIFY_URL` und `LEGACY_API_TOKEN` als Action-Umgebungsvariablen und passe dieses Skript dann an die API deines älteren Systems an:
 
 ```js
 const runAction = async ({ event, environmentVariables = {} }) => {
@@ -145,7 +169,7 @@ const runAction = async ({ event, environmentVariables = {} }) => {
     }),
   });
 
-  // Behandle eine Authentifizierungsablehnung als gewöhnliches ungültige-Zugangsdaten-Ergebnis.
+  // Behandle eine Ablehnung der Authentifizierung als gewöhnliches Ergebnis mit ungültigen Anmeldedaten.
   if (response.status === 401 || response.status === 404) {
     return;
   }
@@ -163,6 +187,7 @@ const runAction = async ({ event, environmentVariables = {} }) => {
   return {
     action: event.user ? 'updateUser' : 'createUser',
     passwordVerified: true,
+    onlyIfNoPassword: true,
     user: {
       ...(legacyUser.name && { name: legacyUser.name }),
       customData: {
@@ -174,7 +199,9 @@ const runAction = async ({ event, environmentVariables = {} }) => {
 };
 ```
 
-Wenn der Legacy-Benutzer MFA-Faktoren hat, mappe sie in dasselbe Ergebnis:
+Das Beispiel setzt `onlyIfNoPassword: true`, damit ein altes Passwort aus dem älteren System kein Passwort überschreibt, das der Benutzer bereits festgelegt hat. Wenn das Ergebnis einen Benutzer erstellt, ignoriert Logto das Feld.
+
+Wenn der Benutzer im älteren System MFA-Faktoren hat, ordne sie demselben Ergebnis zu:
 
 ```js
 const toActionMfaVerifications = (legacyUser) => [
@@ -203,33 +230,34 @@ const toActionMfaVerifications = (legacyUser) => [
 ];
 ```
 
-Füge `mfaVerifications: toActionMfaVerifications(legacyUser)` zum zurückgegebenen Ergebnis hinzu. Lass das Feld weg, wenn der Legacy-Benutzer keine MFA-Faktoren hat.
+Füge `mfaVerifications: toActionMfaVerifications(legacyUser)` zum zurückgegebenen Ergebnis hinzu. Lass das Feld weg, wenn der Benutzer im älteren System keine MFA-Faktoren hat.
 
-Die erste akzeptierte Anmeldung funktioniert wie folgt:
+Die erste akzeptierte Anmeldung läuft wie folgt ab:
 
-1. Die lokale Passwortüberprüfung schlägt fehl, daher führt Logto die Action aus.
-2. Das Skript sendet den Identifikator und das Passwort an das Altsystem.
-3. Das Altsystem überprüft die Zugangsdaten und das Skript gibt `createUser` oder `updateUser` zurück.
-4. Logto erstellt oder aktualisiert den Benutzer, speichert das eingereichte Passwort als neues lokales Argon2i-Kennwort und schreibt alle migrierten MFA-Faktoren.
-5. Der Benutzer schließt MFA ab, falls erforderlich, einschließlich eines migrierten Faktors, und Logto schließt die Anmeldung ab.
-6. Bei späteren Anmeldungen ist das migrierte lokale Passwort erfolgreich, sodass diese Action für diesen Benutzer nicht mehr aufgerufen wird.
+1. Die lokale Passwortverifizierung schlägt fehl, daher führt Logto die Action aus.
+2. Das Skript sendet den Bezeichner und das Passwort an das ältere System.
+3. Das ältere System verifiziert die Anmeldedaten und das Skript gibt `createUser` oder `updateUser` zurück.
+4. Logto erstellt oder aktualisiert den Benutzer, speichert das übermittelte Passwort als neue lokale Argon2i-Anmeldedaten und speichert alle migrierten MFA-Faktoren.
+5. Der Benutzer schließt gegebenenfalls MFA ab, auch mit einem migrierten Faktor, und Logto schließt die Anmeldung ab.
+6. Bei späteren Anmeldungen ist das migrierte lokale Passwort gültig, daher wird diese Action für den Benutzer nicht mehr aufgerufen.
 
 ## Sicherheitsgrenzen \{#security-boundaries}
 
 :::warning
-Benutzer-, Passwort- und MFA-Schreibvorgänge aus dieser Action erfolgen, bevor MFA abgeschlossen ist. Wenn der Benutzer MFA abbricht oder nicht besteht, bleiben diese Schreibvorgänge bestehen.
+Änderungen an Benutzern, Passwörtern und MFA durch diese Action erfolgen, bevor MFA abgeschlossen ist. Wenn der Benutzer den Vorgang abbricht oder MFA nicht besteht, bleiben diese Änderungen bestehen.
 
-Ein durch diese Action erstellter Benutzer umgeht auch nur für die Registrierung geltende Schutzmechanismen, einschließlich E-Mail-Blocklisten, SSO-only-Domainregeln, deaktiviertem Anmeldemodus und verpflichtenden Profilprüfungen bei der Registrierung. Sentinel-Schutz und MFA gelten weiterhin.
+Ein von dieser Action erstellter Benutzer umgeht außerdem ausschließlich für die Registrierung geltende Schutzmaßnahmen, einschließlich E-Mail-Blocklisten, Regeln für Domains mit SSO-Pflicht, deaktiviertem Registrierungsmodus und obligatorischen Profilprüfungen bei der Registrierung. Sentinel-Schutz und MFA gelten weiterhin.
 :::
 
-Nutze diese Schutzmaßnahmen:
+Verwende die folgenden Schutzmaßnahmen:
 
-- Gib `passwordVerified: true` nur zurück, nachdem das Altsystem das exakt eingereichte Passwort positiv verifiziert hat.
-- Halte den Legacy-Endpunkt nach Möglichkeit privat, erfordere Service-Authentifizierung, verwende HTTPS und setze Ratenbegrenzung ein.
-- Halte den zurückgegebenen Benutzer-Patch minimal. Kopiere keine nicht validierten Identifikatoren oder Profildaten.
-- Behandle TOTP-Geheimnisse, Backup-Codes und WebAuthn-Anmeldedaten als Zugangsdaten. Logge sie nicht, platziere sie nicht in `customData` und füge sie nicht in Fehler ein.
-- Teste die Erstellung unbekannter Benutzer, Aktualisierung bestehender Benutzer, Identifikator-Kollisionen, gesperrte Benutzer, MFA-Migration und Konflikte, Upstream-Fehler und gleichzeitige Versuche.
-- Überwache `Action.PostFirstFactorVerification` in [Audit-Logs](/developers/audit-logs/event-types).
-- Halte die Action nur für die Dauer der Migration aktiviert, wenn möglich.
+- Gib `passwordVerified: true` nur zurück, nachdem das ältere System genau das übermittelte Passwort eindeutig verifiziert hat.
+- Gib bei einmaligen Migrationen `onlyIfNoPassword: true` zurück, damit ein altes Passwort kein vom Benutzer festgelegtes Passwort überschreiben kann.
+- Halte den Endpunkt des älteren Systems nach Möglichkeit privat, verlange eine Dienstauthentifizierung, verwende HTTPS und aktiviere eine Ratenbegrenzung.
+- Halte den zurückgegebenen Benutzer-Patch so klein wie möglich. Übernimm keine nicht validierten Bezeichner oder Profildaten.
+- Behandle TOTP-Geheimnisse, Backup-Codes und WebAuthn-Anmeldedatendaten als Anmeldedaten. Protokolliere sie nicht, lege sie nicht in `customData` ab und füge sie keinen Fehlermeldungen hinzu.
+- Teste das Erstellen unbekannter Benutzer, das Aktualisieren bestehender Benutzer, Bezeichnerkonflikte, gesperrte Benutzer, MFA-Migrationen und -Konflikte, Fehler des vorgelagerten Dienstes, gleichzeitige Versuche und eine Passwortzurücksetzung während der Ausführung der Action.
+- Überwache `Action.PostFirstFactorVerification` in den [Audit-Logs](/developers/audit-logs/event-types).
+- Lass die Action, wenn praktikabel, nur für die Dauer der Migration aktiviert.
 
-Wenn du Benutzerdaten und kompatible Passwort-Hashes im Voraus exportieren kannst, erwäge stattdessen die [Massenbenutzermigration](/user-management/user-migration).
+Wenn du Benutzerdaten und kompatible Passwort-Hashes im Voraus exportieren kannst, ziehe stattdessen eine [Massenmigration von Benutzern](/user-management/user-migration) in Betracht.
