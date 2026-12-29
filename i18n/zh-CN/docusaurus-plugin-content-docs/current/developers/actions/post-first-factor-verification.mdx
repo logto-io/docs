@@ -1,24 +1,24 @@
 ---
 id: post-first-factor-verification
-title: 首次因子验证后
-sidebar_label: 首次因子验证后
+title: 首次因素验证后
+sidebar_label: 首次因素验证后
 sidebar_position: 3
 ---
 
-# 首次因子验证后
+# 首次因素验证后
 
-首次因子验证后（Post first-factor verification）Action 支持从传统密码系统进行即时用户迁移。
+首次因素验证后 Action 支持从旧版密码系统进行即时用户迁移。
 
-尽管名字如此，该 Action 并不会在每次首次因子验证成功后运行。它仅在以下所有条件满足时运行：
+尽管名称如此，此 Action 并不会在每次首次因素验证成功后运行。只有同时满足以下所有条件时，它才会运行：
 
 - Experience API 交互为 `SignIn`。
-- 用户提交了用户名、电子邮件地址或手机号和密码。
+- 用户提交了用户名、电子邮件地址或电话号码以及密码。
 - Logto 的本地密码验证失败。
-- 如果该标识符属于现有 Logto 用户，则该用户未被暂停。
+- 如果该标识符属于现有的 Logto 用户，该用户未被暂停。
 
-如果本地密码有效，Logto 会继续流程而不会运行该 Action。注册、忘记密码、非密码登录和被暂停用户的尝试不会触发它。
+如果本地密码有效，Logto 会继续执行，不会运行此 Action。注册、忘记密码、非密码登录以及已暂停用户的尝试都不会触发此 Action。
 
-## 事件负载 \{#event-payload}
+## 事件载荷 \{#event-payload}
 
 `event` 的结构如下：
 
@@ -40,20 +40,23 @@ type PostFirstFactorVerificationEvent = {
     avatar: string | null;
     customData: Record<string, unknown>;
     profile: Record<string, unknown>;
+    hasPassword: boolean;
   } | null;
   password: string;
 };
 ```
 
-当标识符不属于 Logto 用户时，`user` 为 `null`。否则，它包含现有用户可编辑的资料上下文。
+如果该标识符不属于任何 Logto 用户，`user` 就是 `null`。否则，它包含现有用户可编辑的个人资料上下文。
+
+`hasPassword` 是 Action 启动时获取的布尔值快照。如果脚本不应将已拥有本地密码的用户的密码发送到旧版系统，请在 `event.user?.hasPassword` 为 `true` 时提前返回。由于这是一个快照，因此无法防止脚本运行期间发生的密码重置；如需保证这一点，请使用 [`onlyIfNoPassword`](#prevent-overwriting-an-existing-password)。
 
 :::danger
-`event.password` 是用户提交的明文密码。仅通过 HTTPS 发送到你信任的传统认证 (Authentication) 端点。切勿记录、存储、放入 `customData`、包含在错误中或从 Action 返回该密码。
+`event.password` 是用户提交的明文密码。只能通过 HTTPS 将其发送到可信的旧版认证端点。切勿记录或存储该密码、将其放入 `customData`、将其包含在错误中，或从 Action 返回该密码。
 :::
 
 ## 结果 \{#result}
 
-传统系统验证提交的凭据后，返回以下结果之一：
+旧版系统验证提交的凭据后，返回以下结果之一：
 
 ```ts
 type ActionMfaVerification =
@@ -85,6 +88,7 @@ type PostFirstFactorVerificationResult =
   | {
       action: 'updateUser';
       passwordVerified: true;
+      onlyIfNoPassword?: boolean;
       user: ActionUserPatch;
       mfaVerifications?: ActionMfaVerification[];
     };
@@ -94,42 +98,62 @@ type PostFirstFactorVerificationResult =
 
 - 当 `event.user` 为 `null` 时，返回 `createUser`。
 - 当 `event.user` 存在时，返回 `updateUser`。
-- `passwordVerified` 必须为字面值 `true`。
-- `user` 只能包含[支持的用户补丁字段](/developers/actions/configure-and-test-actions#supported-user-patch)。
+- `passwordVerified` 必须是字面值 `true`。
+- `user` 只能包含[受支持的用户补丁字段](/developers/actions/configure-and-test-actions#supported-user-patch)。
+- `onlyIfNoPassword` 是可选项，仅适用于 `updateUser`；请参阅[防止覆盖现有密码](#prevent-overwriting-an-existing-password)。
 
-对于新用户，如果结果未包含提交的登录标识符，Logto 会自动添加。Action 不能将提交的标识符更改为其他值。电子邮件比较不区分大小写，手机号在归一化后比较，用户名必须完全匹配。
+对于新用户，如果结果中不包含用户提交的登录标识符，Logto 会添加该标识符。Action 不能将已提交的标识符更改为其他值。电子邮件地址比较时不区分大小写；电话号码会先标准化再比较；用户名必须完全匹配。
 
-当结果被接受后，Logto 会使用 Argon2i 对提交的密码进行哈希，并将其作为用户的本地密码保存。脚本不得生成或返回密码哈希。
+结果通过验证并写入后，Logto 会使用 Argon2i 对提交的密码进行哈希，并将其保存为用户的本地密码。脚本不得生成或返回密码哈希。
 
-当传统系统拒绝凭据时，返回 `undefined`。空、格式错误或不支持的结果也会被视为无效凭据。
+如果旧版系统拒绝了凭据，则返回 `undefined`。空、格式错误或不受支持的结果也会被视为无效凭据。
 
-### 迁移 MFA 因子 \{#migrate-mfa-factors\}
+### 防止覆盖现有密码 \{#prevent-overwriting-an-existing-password\}
 
-包含 `mfaVerifications` 字段可将用户现有的多因素认证 (MFA) 因子与密码一同迁移。Logto 会将这些因子添加到用户现有因子中，并为账户启用 MFA，因此在需要 MFA 时，同一次登录会要求验证其中一个迁移的因子。因子类型必须在登录体验的 MFA 设置中启用才会被要求验证。用户或管理员已在账户上设置的 `skipMfaOnSignIn` 设置会被保留。
+在 `updateUser` 结果中设置 `onlyIfNoPassword: true`，只有当用户尚无本地密码时，结果才会写入。建议在一次性迁移中使用此设置。如果不设置，`updateUser` 总是会保存提交的密码，因此 Action 运行期间发生的密码重置，或之后使用旧版系统仍接受的旧密码登录，都会导致新密码被旧密码替换。
 
-- **TOTP** — `{ type: 'Totp', secret }`。`secret` 是 Base32 TOTP 密钥。Logto 会去除空格、转换为大写并添加 Base32 填充后再验证；结果长度必须为 16 到 32 个字符。每个用户只能有一个 TOTP 因子。
-- **备份码** — `{ type: 'BackupCode', codes }`。`codes` 必须包含 1 到 10 个，每个为 10 位的 `0-9` 和 `a-f` 字符。迁移的备份码会被视为未使用，因此只传递在传统系统中仍未使用的码。备份码不能是唯一因子：用户必须已有其他因子，或在同一结果中获得一个。
-- **WebAuthn** — `{ type: 'WebAuthn', credentialId, publicKey, counter, transports?, agent?, name? }`。`credentialId` 和 `publicKey` 是未填充的 Base64URL 字符串；`publicKey` 是凭据公钥。只有为用户登录 Logto 的域注册的凭据才能被验证，因此不要迁移为其他域注册的密钥。
+如果提供了 `onlyIfNoPassword`，它必须是布尔值；其他类型都会使结果无效。省略该选项或将其设为 `false`，会保留默认的覆盖行为，适用于继续从旧版系统同步密码的迁移。该选项在 `createUser` 中会被忽略，因此同一条返回语句可以用于这两种操作。
 
-与用户已有因子完全相同的因子会被跳过：如相同的 TOTP 密钥、相同 `credentialId` 和 `publicKey` 的 WebAuthn 凭据，或全部已存在于用户集合中的备份码（无论是否已用）。已用过的备份码仍然视为已用。
+当该选项为 `true` 且条件不成立时，Logto 不会写入结果中的任何内容：密码、个人资料、自定义数据和 MFA 因素都会一并跳过，并且不会发出 `User.Data.Updated` 事件。
 
-冲突的因子会导致登录失败并报错，而不是替换现有因子。这包括用户已有 TOTP 时迁移不同的 TOTP 密钥、用户现有备份码仍有未用时迁移新备份码，以及已注册给本用户或其他用户的 WebAuthn 凭据。当所有现有备份码都已用完时，迁移的码会替换掉已耗尽的集合。错误不会包含任何凭据值。
+| `onlyIfNoPassword: true` 时的情况 | 结果                                                                                                                                                                                                             |
+| --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 用户没有本地密码                  | Logto 会写入结果并完成登录。                                                                                                                                                                                     |
+| Action 启动时用户已有本地密码     | 登录失败，凭据无效。Action 审计日志会记录 `password_already_set`。                                                                                                                                               |
+| Action 运行期间用户重置了密码     | 新密码会保留，结果不会写入。Logto 会使用存储的密码验证已提交的密码：如果两者匹配，登录会继续；否则，登录会因凭据无效而失败。Action 审计日志会记录 `accepted`，因为结果通过了验证，而密码验证日志会记录此次失败。 |
+| 同一用户几乎同时发起两次首次登录  | 第一次登录会完成迁移。第二次登录会使用已保存的密码验证提交的密码，两者匹配时登录成功。                                                                                                                           |
 
-如果有任何因子验证失败，整个结果会被视为无效凭据，且不会写入任何内容。
-
-:::note
-迁移的 WebAuthn 凭据可立即用于 MFA，但在用户首次用它完成 MFA 验证前，不能用于密钥登录。首次 MFA 验证会记录凭据的域，密钥登录需要此信息来查找它。
+:::warning
+在自托管的 Logto OSS 中，`onlyIfNoPassword` 需要 v1.48.0 或更高版本。更早的版本会忽略该字段且不报错，仍会覆盖本地密码。请先升级，再依赖此选项。
 :::
 
-因子只会写入一次。迁移成功后，后续登录会验证本地密码，该 Action 不再为该用户运行。
+### 迁移 MFA 因素 \{#migrate-mfa-factors\}
+
+在 `mfaVerifications` 中包含用户现有的 MFA 因素，以便将其与密码一并迁移。Logto 会将这些因素添加到用户现有因素中，并为该账户启用 MFA；因此，当 MFA 为必需项时，用户在同一次登录中会被要求使用某个迁移过来的因素进行验证。登录体验的 MFA 设置中必须启用相应因素类型，用户才会被要求使用该因素验证。用户或管理员已在账户上设置的 `skipMfaOnSignIn` 设置会保留。
+
+- **TOTP** — `{ type: 'Totp', secret }`。`secret` 是 Base32 TOTP 密钥。Logto 会移除空格、将其转换为大写，并在验证前添加 Base32 填充；结果长度必须为 16 到 32 个字符。每个用户只能拥有一个 TOTP 因素。
+- **备份码** — `{ type: 'BackupCode', codes }`。`codes` 必须包含 1 到 10 个代码，每个代码由 10 个 `0-9` 和 `a-f` 范围内的字符组成。迁移的代码会被存储为未使用状态，因此只能传入旧版系统中仍未使用的代码。备份码不能作为唯一因素：用户必须已经拥有另一个因素，或在同一结果中获得另一个因素。
+- **WebAuthn** — `{ type: 'WebAuthn', credentialId, publicKey, counter, transports?, agent?, name? }`。`credentialId` 和 `publicKey` 是不带填充的 Base64URL 字符串；`publicKey` 是凭据公钥。只有在用户登录 Logto 时所用域名下注册的凭据才能通过验证，因此不要迁移在其他域名下注册的通行密钥。
+
+如果某个因素与用户已有的因素完全相同，则会跳过该因素：相同的 TOTP 密钥、具有相同 `credentialId` 和 `publicKey` 的 WebAuthn 凭据，或所有代码都已在用户现有代码集中（无论是否使用过）的备份码。之前已使用过的代码仍会保持已使用状态。
+
+如果因素存在冲突，登录会失败并返回错误，而不会替换现有因素。这包括：用户已有 TOTP 时提供了不同的 TOTP 密钥；用户现有备份码集中仍有未使用的代码时提供了新备份码；以及某个 WebAuthn 凭据已注册给当前用户或其他用户。当所有现有备份码都已使用时，迁移的代码会替换已耗尽的代码集。错误中不会包含任何凭据值。
+
+如果任何因素未通过验证，整个结果都会被视为无效凭据，且不会写入任何内容。
+
+:::note
+迁移的 WebAuthn 凭据可以立即用于 MFA，但在用户使用该凭据完成一次 MFA 验证之前，不能用于通行密钥登录。首次 MFA 验证会记录凭据的域名，而通行密钥登录需要此信息才能找到该凭据。
+:::
+
+这些因素只会写入一次。迁移成功后，之后的登录会验证本地密码，该用户不再触发此 Action。
 
 :::danger
-`mfaVerifications` 携带长期凭据。切勿记录 TOTP 密钥、备份码或 WebAuthn 凭据数据，不要将它们包含在错误中，也不要在 `mfaVerifications` 以外的任何地方返回。
+`mfaVerifications` 包含长期有效的凭据。切勿记录 TOTP 密钥、备份码或 WebAuthn 凭据数据，也不要将它们包含在错误中，或在 `mfaVerifications` 之外的任何地方返回。
 :::
 
 ## 迁移示例 \{#migration-example}
 
-将 `LEGACY_VERIFY_URL` 和 `LEGACY_API_TOKEN` 配置为 Action 环境变量，然后将此脚本适配到你的传统 API：
+将 `LEGACY_VERIFY_URL` 和 `LEGACY_API_TOKEN` 配置为 Action 环境变量，然后根据你的旧版 API 调整此脚本：
 
 ```js
 const runAction = async ({ event, environmentVariables = {} }) => {
@@ -145,13 +169,13 @@ const runAction = async ({ event, environmentVariables = {} }) => {
     }),
   });
 
-  // 将认证 (Authentication) 拒绝视为普通的无效凭据结果。
+  // 将认证拒绝视为常规的无效凭据结果。
   if (response.status === 401 || response.status === 404) {
     return;
   }
 
   if (!response.ok) {
-    throw new Error(`传统认证 (Authentication) 服务返回 ${response.status}`);
+    throw new Error(`Legacy authentication service returned ${response.status}`);
   }
 
   const legacyUser = await response.json();
@@ -163,6 +187,7 @@ const runAction = async ({ event, environmentVariables = {} }) => {
   return {
     action: event.user ? 'updateUser' : 'createUser',
     passwordVerified: true,
+    onlyIfNoPassword: true,
     user: {
       ...(legacyUser.name && { name: legacyUser.name }),
       customData: {
@@ -174,7 +199,9 @@ const runAction = async ({ event, environmentVariables = {} }) => {
 };
 ```
 
-如果传统用户有 MFA 因子，将它们映射到同一结果中：
+此示例设置了 `onlyIfNoPassword: true`，这样旧版密码就不会替换用户已经设置的密码。如果结果用于创建用户，Logto 会忽略此字段。
+
+如果旧版用户有 MFA 因素，请将它们映射到同一结果中：
 
 ```js
 const toActionMfaVerifications = (legacyUser) => [
@@ -203,33 +230,34 @@ const toActionMfaVerifications = (legacyUser) => [
 ];
 ```
 
-将 `mfaVerifications: toActionMfaVerifications(legacyUser)` 添加到返回结果中。如果传统用户没有 MFA 因子，则省略该字段。
+在返回的结果中添加 `mfaVerifications: toActionMfaVerifications(legacyUser)`。如果旧版用户没有 MFA 因素，则省略此字段。
 
-首次被接受的登录流程如下：
+首次通过验证的登录过程如下：
 
-1. 本地密码验证失败，Logto 运行该 Action。
-2. 脚本将标识符和密码发送到传统系统。
-3. 传统系统验证凭据，脚本返回 `createUser` 或 `updateUser`。
-4. Logto 创建或更新用户，将提交的密码作为新的本地 Argon2i 凭据保存，并写入任何迁移的 MFA 因子。
-5. 用户如需 MFA，则完成 MFA，包括迁移的因子，Logto 完成登录。
-6. 后续登录时，迁移的本地密码验证通过，因此该 Action 不再为该用户调用。
+1. 本地密码验证失败，因此 Logto 运行 Action。
+2. 脚本将标识符和密码发送到旧版系统。
+3. 旧版系统验证凭据，脚本返回 `createUser` 或 `updateUser`。
+4. Logto 创建或更新用户，将提交的密码存储为新的本地 Argon2i 凭据，并写入任何迁移过来的 MFA 因素。
+5. 如果需要，用户会完成 MFA 验证，包括使用迁移过来的因素，然后 Logto 完成登录。
+6. 后续登录时，迁移过来的本地密码验证成功，因此该用户不会再触发此 Action。
 
 ## 安全边界 \{#security-boundaries}
 
 :::warning
-该 Action 写入的用户、密码和 MFA 信息会在 MFA 完成前生效。如果用户放弃或未通过 MFA，这些写入仍然保留。
+此 Action 对用户、密码和 MFA 的写入会在 MFA 完成之前发生。如果用户放弃 MFA 验证或验证失败，这些写入仍会保留。
 
-通过该 Action 创建的用户也会绕过仅限注册的保护措施，包括邮箱黑名单、仅 SSO 域规则、禁用注册模式和注册强制资料检查。哨兵保护和 MFA 仍然适用。
+由此 Action 创建的用户也会绕过仅适用于注册的限制，包括电子邮件阻止列表、仅限 SSO 的域名规则、禁用注册模式以及注册时必须完成的个人资料检查。Sentinel 保护和 MFA 仍然适用。
 :::
 
-请采取以下安全措施：
+请使用以下安全措施：
 
-- 仅在传统系统已明确验证提交的密码后返回 `passwordVerified: true`。
-- 尽可能保持传统端点私有，要求服务认证 (Authentication)，使用 HTTPS，并实施限流。
-- 返回的用户补丁应尽量精简。不要复制未经验证的标识符或资料数据。
-- 将 TOTP 密钥、备份码和 WebAuthn 凭据数据视为凭据。不要记录、放入 `customData` 或包含在错误中。
-- 测试未知用户创建、现有用户更新、标识符冲突、被暂停用户、MFA 迁移与冲突、上游故障和并发尝试。
+- 只有在旧版系统已明确验证提交的确切密码后，才返回 `passwordVerified: true`。
+- 对一次性迁移，请返回 `onlyIfNoPassword: true`，以防旧密码替换用户设置的密码。
+- 尽可能将旧版端点设为私有，要求服务身份验证，使用 HTTPS，并实施速率限制。
+- 将返回的用户补丁保持精简。不要复制未经验证的标识符或个人资料数据。
+- 将 TOTP 密钥、备份码和 WebAuthn 凭据数据视为凭据。不要记录它们、将其放入 `customData`，或将其包含在错误中。
+- 测试未知用户创建、现有用户更新、标识符冲突、已暂停用户、MFA 迁移和冲突、上游故障、并发尝试，以及 Action 运行期间发生密码重置的情况。
 - 在[审计日志](/developers/audit-logs/event-types)中监控 `Action.PostFirstFactorVerification`。
-- 实际迁移期间才启用该 Action。
+- 在实际可行时，仅在迁移期间启用此 Action。
 
-如果你可以提前导出用户数据和兼容的密码哈希，建议考虑[批量用户迁移](/user-management/user-migration)。
+如果你可以提前导出用户数据和兼容的密码哈希，请考虑使用[批量用户迁移](/user-management/user-migration)。

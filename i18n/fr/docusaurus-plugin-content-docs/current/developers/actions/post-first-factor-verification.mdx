@@ -1,26 +1,26 @@
 ---
 id: post-first-factor-verification
-title: Vérification après le premier facteur
-sidebar_label: Vérification après le premier facteur
+title: Action après la vérification du premier facteur
+sidebar_label: Action après la vérification du premier facteur
 sidebar_position: 3
 ---
 
-# Vérification après le premier facteur
+# Action après la vérification du premier facteur
 
-L’Action de vérification après le premier facteur prend en charge la migration des utilisateurs en temps réel depuis un ancien système de mot de passe.
+L’Action après la vérification du premier facteur prend en charge la migration juste-à-temps des utilisateurs depuis un système de mots de passe historique.
 
-Malgré son nom, cette Action ne s’exécute pas après chaque premier facteur réussi. Elle ne s’exécute que lorsque toutes les conditions suivantes sont réunies :
+Malgré son nom, cette Action ne s’exécute pas après chaque premier facteur validé. Elle s’exécute uniquement lorsque toutes les conditions suivantes sont réunies :
 
-- L’interaction Experience API est `SignIn`.
+- L’interaction de l’Experience API est `SignIn`.
 - L’utilisateur a soumis un nom d’utilisateur, une adresse e-mail ou un numéro de téléphone avec un mot de passe.
-- La vérification locale du mot de passe par Logto a échoué.
+- La vérification du mot de passe local de Logto a échoué.
 - Si l’identifiant appartient à un utilisateur Logto existant, cet utilisateur n’est pas suspendu.
 
-Si le mot de passe local est valide, Logto continue sans exécuter l’Action. Les tentatives d’inscription, de mot de passe oublié, de connexion sans mot de passe et d’utilisateur suspendu ne la déclenchent pas.
+Si le mot de passe local est valide, Logto continue sans exécuter l’Action. L’inscription, la récupération de mot de passe, la connexion sans mot de passe et les tentatives des utilisateurs suspendus ne la déclenchent pas.
 
 ## Charge utile de l’événement \{#event-payload}
 
-L’objet `event` a cette forme :
+L’`event` a la forme suivante :
 
 ```ts
 type PostFirstFactorVerificationEvent = {
@@ -40,20 +40,23 @@ type PostFirstFactorVerificationEvent = {
     avatar: string | null;
     customData: Record<string, unknown>;
     profile: Record<string, unknown>;
+    hasPassword: boolean;
   } | null;
   password: string;
 };
 ```
 
-`user` est `null` lorsque l’identifiant ne correspond à aucun utilisateur Logto. Sinon, il contient le contexte éditable du profil de l’utilisateur existant.
+`user` vaut `null` lorsque l’identifiant n’appartient pas à un utilisateur Logto. Sinon, il contient le contexte du profil modifiable de l’utilisateur existant.
+
+`hasPassword` est un instantané booléen pris au démarrage de l’Action. Si votre script ne doit pas envoyer le mot de passe au système historique pour les utilisateurs qui ont déjà un mot de passe local, quittez-le immédiatement lorsque `event.user?.hasPassword` vaut `true`. Comme il s’agit d’un instantané, cela ne protège pas contre une réinitialisation de mot de passe pendant l’exécution du script ; utilisez [`onlyIfNoPassword`](#prevent-overwriting-an-existing-password) pour obtenir cette garantie.
 
 :::danger
-`event.password` est le mot de passe en clair soumis par l’utilisateur. Envoyez-le uniquement à votre point de terminaison d’authentification héritée de confiance via HTTPS. Ne le journalisez jamais, ne le stockez pas, ne le placez pas dans `customData`, ne l’incluez pas dans une erreur, et ne le retournez pas depuis l’Action.
+`event.password` est le mot de passe en texte brut soumis par l’utilisateur. Envoyez-le uniquement à votre point de terminaison d’authentification historique de confiance via HTTPS. Ne le consignez jamais dans des journaux, ne le stockez pas, ne le placez pas dans `customData`, ne l’incluez pas dans une erreur et ne le renvoyez pas depuis l’Action.
 :::
 
 ## Résultat \{#result}
 
-Après que le système hérité a vérifié les identifiants soumis, retournez l’un de ces résultats :
+Une fois que le système historique a vérifié les identifiants soumis, renvoyez l’un des résultats suivants :
 
 ```ts
 type ActionMfaVerification =
@@ -85,6 +88,7 @@ type PostFirstFactorVerificationResult =
   | {
       action: 'updateUser';
       passwordVerified: true;
+      onlyIfNoPassword?: boolean;
       user: ActionUserPatch;
       mfaVerifications?: ActionMfaVerification[];
     };
@@ -92,44 +96,64 @@ type PostFirstFactorVerificationResult =
 
 Le résultat doit correspondre à l’événement :
 
-- Lorsque `event.user` est `null`, retournez `createUser`.
-- Lorsque `event.user` est présent, retournez `updateUser`.
+- Lorsque `event.user` vaut `null`, renvoyez `createUser`.
+- Lorsque `event.user` est présent, renvoyez `updateUser`.
 - `passwordVerified` doit avoir la valeur littérale `true`.
-- `user` ne peut contenir que les [champs de modification utilisateur pris en charge](/developers/actions/configure-and-test-actions#supported-user-patch).
+- `user` ne peut contenir que les [champs de mise à jour utilisateur pris en charge](/developers/actions/configure-and-test-actions#supported-user-patch).
+- `onlyIfNoPassword` est facultatif et s’applique uniquement à `updateUser` ; consultez [Empêcher le remplacement d’un mot de passe existant](#prevent-overwriting-an-existing-password).
 
-Pour un nouvel utilisateur, Logto ajoute l’identifiant de connexion soumis si le résultat ne l’inclut pas. L’Action ne peut pas modifier l’identifiant soumis pour une autre valeur. La comparaison des e-mails est insensible à la casse, les numéros de téléphone sont comparés après normalisation, et les noms d’utilisateur doivent correspondre exactement.
+Pour un nouvel utilisateur, Logto ajoute l’identifiant de connexion soumis si le résultat ne le contient pas. L’Action ne peut pas remplacer l’identifiant soumis par une valeur différente. La comparaison des adresses e-mail ne tient pas compte de la casse, les numéros de téléphone sont comparés après normalisation et les noms d’utilisateur doivent correspondre exactement.
 
-Lorsque le résultat est accepté, Logto hache le mot de passe soumis avec Argon2i et le sauvegarde comme mot de passe local de l’utilisateur. Le script ne doit pas générer ni retourner de hachage de mot de passe.
+Lorsque le résultat est accepté et enregistré, Logto hache le mot de passe soumis avec Argon2i et le sauvegarde comme mot de passe local de l’utilisateur. Le script ne doit ni générer ni renvoyer de hachage de mot de passe.
 
-Retournez `undefined` lorsque le système hérité rejette les identifiants. Un résultat vide, mal formé ou non pris en charge est également traité comme des identifiants invalides.
+Renvoyez `undefined` lorsque le système historique rejette les identifiants. Un résultat vide, mal formé ou non pris en charge est également considéré comme des identifiants invalides.
+
+### Empêcher le remplacement d’un mot de passe existant \{#prevent-overwriting-an-existing-password\}
+
+Définissez `onlyIfNoPassword: true` dans un résultat `updateUser` pour n’enregistrer le résultat que si l’utilisateur n’a pas encore de mot de passe local. Cette option est recommandée pour les migrations ponctuelles. Sans elle, `updateUser` enregistre toujours le mot de passe soumis : une réinitialisation de mot de passe pendant l’exécution de l’Action, ou une connexion ultérieure avec un ancien mot de passe encore accepté par le système historique, remplace le nouveau mot de passe par l’ancien.
+
+Lorsque `onlyIfNoPassword` est présent, sa valeur doit être un booléen ; toute autre valeur rend le résultat invalide. L’omission de cette option ou sa définition à `false` conserve le comportement de remplacement par défaut, adapté aux migrations qui continuent de synchroniser les mots de passe depuis le système historique. Elle est ignorée avec `createUser`, ce qui permet d’utiliser une seule instruction de retour pour les deux actions.
+
+Lorsque cette option vaut `true` et que la condition n’est pas remplie, Logto n’enregistre aucune donnée du résultat : le mot de passe, le profil, les données personnalisées et les facteurs MFA sont tous ignorés, et aucun événement `User.Data.Updated` n’est émis.
+
+| Scénario avec `onlyIfNoPassword: true`                                       | Résultat                                                                                                                                                                                                                                                                                                                                                                                                          |
+| ---------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| L’utilisateur n’a pas de mot de passe local                                  | Logto enregistre le résultat et termine la connexion.                                                                                                                                                                                                                                                                                                                                                             |
+| L’utilisateur a déjà un mot de passe local au démarrage de l’Action          | La connexion échoue avec des identifiants invalides. Le journal d’audit de l’Action enregistre `password_already_set`.                                                                                                                                                                                                                                                                                            |
+| L’utilisateur réinitialise son mot de passe pendant l’exécution de l’Action  | Le nouveau mot de passe est conservé et le résultat n’est pas enregistré. Logto vérifie le mot de passe soumis par rapport au mot de passe stocké : s’ils correspondent, la connexion continue ; sinon, elle échoue avec des identifiants invalides. Le journal d’audit de l’Action enregistre `accepted`, car le résultat a passé la validation, et le journal de vérification du mot de passe consigne l’échec. |
+| Deux premières connexions du même utilisateur arrivent presque en même temps | La première termine la migration. La seconde vérifie le mot de passe soumis par rapport au mot de passe enregistré et réussit s’ils correspondent.                                                                                                                                                                                                                                                                |
+
+:::warning
+Dans Logto OSS auto-hébergé, `onlyIfNoPassword` nécessite la version 1.48.0 ou ultérieure. Les versions précédentes ignorent ce champ sans erreur et remplacent tout de même le mot de passe local. Effectuez la mise à niveau avant de vous fier à cette option.
+:::
 
 ### Migrer les facteurs MFA \{#migrate-mfa-factors\}
 
-Incluez `mfaVerifications` pour transférer les facteurs MFA existants de l’utilisateur avec le mot de passe. Logto ajoute les facteurs aux facteurs existants de l’utilisateur et active la MFA pour le compte, de sorte que la même connexion soit soumise à l’un des facteurs migrés lorsque la MFA est requise. Le type de facteur doit être activé dans les paramètres MFA de l’expérience de connexion pour être sollicité. Un paramètre `skipMfaOnSignIn` déjà défini par l’utilisateur ou un administrateur sur le compte est conservé.
+Incluez `mfaVerifications` pour transférer les facteurs MFA existants de l’utilisateur avec son mot de passe. Logto ajoute ces facteurs aux facteurs existants de l’utilisateur et active MFA pour le compte. Ainsi, si MFA est requis, la même connexion demande la vérification de l’un des facteurs migrés. Le type de facteur doit être activé dans les paramètres MFA de l’expérience de connexion pour qu’il soit demandé. Le paramètre `skipMfaOnSignIn`, déjà défini sur le compte par l’utilisateur ou un administrateur, est conservé.
 
-- **TOTP** — `{ type: 'Totp', secret }`. `secret` est une clé TOTP Base32. Logto supprime les espaces, la convertit en majuscules et ajoute le padding Base32 avant de la valider ; le résultat doit comporter entre 16 et 32 caractères. Un utilisateur ne peut avoir qu’un seul facteur TOTP.
-- **Codes de secours** — `{ type: 'BackupCode', codes }`. `codes` doit contenir de 1 à 10 codes, chacun de 10 caractères parmi `0-9` et `a-f`. Les codes migrés sont stockés comme non utilisés, donc ne transmettez que les codes encore inutilisés dans le système hérité. Les codes de secours ne peuvent pas être le seul facteur : l’utilisateur doit déjà avoir un autre facteur, ou en recevoir un dans le même résultat.
-- **WebAuthn** — `{ type: 'WebAuthn', credentialId, publicKey, counter, transports?, agent?, name? }`. `credentialId` et `publicKey` sont des chaînes Base64URL non paddées ; `publicKey` est la clé publique d’identification. Seules les identifiants enregistrés pour le domaine sur lequel l’utilisateur se connecte à Logto peuvent être vérifiés, donc ne migrez pas de passkeys enregistrées pour un autre domaine.
+- **TOTP** — `{ type: 'Totp', secret }`. `secret` est un secret TOTP Base32. Logto supprime les espaces, convertit le secret en majuscules et ajoute le remplissage Base32 avant de le valider ; le résultat doit contenir entre 16 et 32 caractères. Un utilisateur ne peut avoir qu’un seul facteur TOTP.
+- **Codes de secours** — `{ type: 'BackupCode', codes }`. `codes` doit contenir de 1 à 10 codes, composés chacun de 10 caractères parmi `0-9` et `a-f`. Les codes migrés sont enregistrés comme inutilisés ; ne transmettez donc que ceux qui sont encore inutilisés dans le système historique. Les codes de secours ne peuvent pas être le seul facteur : l’utilisateur doit déjà avoir un autre facteur ou en recevoir un dans le même résultat.
+- **WebAuthn** — `{ type: 'WebAuthn', credentialId, publicKey, counter, transports?, agent?, name? }`. `credentialId` et `publicKey` sont des chaînes Base64URL sans remplissage ; `publicKey` est la clé publique de l’identifiant d’authentification. Seuls les identifiants enregistrés pour le domaine avec lequel l’utilisateur se connecte à Logto peuvent être vérifiés ; ne migrez donc pas les clés d’accès enregistrées pour un autre domaine.
 
-Un facteur identique à un que l’utilisateur possède déjà est ignoré : même secret TOTP, identifiant WebAuthn avec le même `credentialId` et `publicKey`, ou codes de secours déjà tous présents dans l’ensemble de l’utilisateur, utilisés ou non. Un code déjà utilisé reste utilisé.
+Un facteur identique à un facteur déjà détenu par l’utilisateur est ignoré : le même secret TOTP, un identifiant d’authentification WebAuthn avec le même `credentialId` et le même `publicKey`, ou des codes de secours déjà tous présents dans l’ensemble de l’utilisateur, qu’ils aient été utilisés ou non. Un code déjà utilisé le reste.
 
-Un facteur en conflit fait échouer la connexion avec une erreur au lieu de remplacer le facteur existant. Cela concerne un secret TOTP différent alors que l’utilisateur a déjà TOTP, de nouveaux codes de secours alors que l’ensemble existant contient encore des codes inutilisés, et un identifiant WebAuthn déjà enregistré pour cet utilisateur ou un autre. Lorsque tous les codes de secours existants ont été utilisés, les codes migrés remplacent l’ensemble épuisé. L’erreur n’inclut aucune valeur d’identifiant.
+Un facteur en conflit fait échouer la connexion avec une erreur au lieu de remplacer le facteur existant. Cela concerne un secret TOTP différent lorsque l’utilisateur a déjà un TOTP, de nouveaux codes de secours lorsque l’ensemble existant contient encore des codes inutilisés, ainsi qu’un identifiant d’authentification WebAuthn déjà enregistré pour cet utilisateur ou un autre. Lorsque tous les codes de secours existants ont été utilisés, les codes migrés remplacent l’ensemble épuisé. L’erreur ne contient aucune valeur d’identifiant.
 
-Si un facteur échoue à la validation, l’ensemble du résultat est traité comme des identifiants invalides et rien n’est écrit.
+Si un facteur échoue à la validation, l’ensemble du résultat est considéré comme des identifiants invalides et rien n’est enregistré.
 
 :::note
-Un identifiant WebAuthn migré peut être utilisé pour la MFA immédiatement, mais il ne peut pas être utilisé pour la connexion par passkey tant que l’utilisateur n’a pas effectué la MFA avec lui une fois. Cette première vérification MFA enregistre le domaine de l’identifiant, ce dont la connexion par passkey a besoin pour le retrouver.
+Un identifiant d’authentification WebAuthn migré peut être utilisé immédiatement pour MFA, mais pas pour se connecter avec une clé d’accès tant que l’utilisateur n’a pas effectué une vérification MFA avec celui-ci. Cette première vérification MFA enregistre le domaine de l’identifiant, ce dont la connexion par clé d’accès a besoin pour le retrouver.
 :::
 
-Les facteurs sont écrits une seule fois. Après une migration réussie, les connexions ultérieures vérifient le mot de passe local et cette Action ne s’exécute plus pour cet utilisateur.
+Les facteurs ne sont enregistrés qu’une seule fois. Après une migration réussie, les connexions suivantes vérifient le mot de passe local et cette Action ne s’exécute plus pour cet utilisateur.
 
 :::danger
-`mfaVerifications` transporte des identifiants à longue durée de vie. Ne journalisez pas le secret TOTP, les codes de secours ou les données d’identifiant WebAuthn, ne les incluez pas dans une erreur, et ne les retournez nulle part ailleurs que dans `mfaVerifications`.
+`mfaVerifications` contient des identifiants à longue durée de vie. Ne consignez pas le secret TOTP, les codes de secours ou les données d’identifiant d’authentification WebAuthn dans des journaux, ne les incluez pas dans une erreur et ne les renvoyez nulle part ailleurs que dans `mfaVerifications`.
 :::
 
 ## Exemple de migration \{#migration-example}
 
-Configurez `LEGACY_VERIFY_URL` et `LEGACY_API_TOKEN` comme variables d’environnement de l’Action, puis adaptez ce script à votre API héritée :
+Configurez `LEGACY_VERIFY_URL` et `LEGACY_API_TOKEN` comme variables d’environnement de l’Action, puis adaptez ce script à votre API historique :
 
 ```js
 const runAction = async ({ event, environmentVariables = {} }) => {
@@ -145,13 +169,13 @@ const runAction = async ({ event, environmentVariables = {} }) => {
     }),
   });
 
-  // Traitez un rejet d’authentification comme un résultat d’identifiants invalides ordinaire.
+  // Traiter un rejet d'authentification comme un résultat ordinaire d'identifiants invalides.
   if (response.status === 401 || response.status === 404) {
     return;
   }
 
   if (!response.ok) {
-    throw new Error(`Le service d’authentification hérité a retourné ${response.status}`);
+    throw new Error(`Legacy authentication service returned ${response.status}`);
   }
 
   const legacyUser = await response.json();
@@ -163,6 +187,7 @@ const runAction = async ({ event, environmentVariables = {} }) => {
   return {
     action: event.user ? 'updateUser' : 'createUser',
     passwordVerified: true,
+    onlyIfNoPassword: true,
     user: {
       ...(legacyUser.name && { name: legacyUser.name }),
       customData: {
@@ -174,7 +199,9 @@ const runAction = async ({ event, environmentVariables = {} }) => {
 };
 ```
 
-Si l’utilisateur hérité possède des facteurs MFA, mappez-les dans le même résultat :
+L’exemple définit `onlyIfNoPassword: true` afin qu’un ancien mot de passe historique ne puisse pas remplacer un mot de passe déjà défini par l’utilisateur. Logto ignore ce champ lorsque le résultat crée un utilisateur.
+
+Si l’utilisateur historique possède des facteurs MFA, mappez-les dans le même résultat :
 
 ```js
 const toActionMfaVerifications = (legacyUser) => [
@@ -203,33 +230,34 @@ const toActionMfaVerifications = (legacyUser) => [
 ];
 ```
 
-Ajoutez `mfaVerifications: toActionMfaVerifications(legacyUser)` au résultat retourné. Omettez le champ si l’utilisateur hérité ne possède aucun facteur MFA.
+Ajoutez `mfaVerifications: toActionMfaVerifications(legacyUser)` au résultat renvoyé. Omettez ce champ si l’utilisateur historique ne possède aucun facteur MFA.
 
-La première connexion acceptée fonctionne comme suit :
+La première connexion acceptée se déroule comme suit :
 
-1. La vérification du mot de passe local échoue, donc Logto exécute l’Action.
-2. Le script envoie l’identifiant et le mot de passe au système hérité.
-3. Le système hérité vérifie les identifiants et le script retourne `createUser` ou `updateUser`.
-4. Logto crée ou met à jour l’utilisateur, stocke le mot de passe soumis comme nouvel identifiant local Argon2i, et écrit les facteurs MFA migrés.
-5. L’utilisateur effectue la MFA si nécessaire, y compris un facteur migré, et Logto termine la connexion.
-6. Lors des connexions ultérieures, le mot de passe local migré réussit, donc cette Action n’est plus appelée pour cet utilisateur.
+1. La vérification du mot de passe local échoue, alors Logto exécute l’Action.
+2. Le script envoie l’identifiant et le mot de passe au système historique.
+3. Le système historique vérifie les identifiants et le script renvoie `createUser` ou `updateUser`.
+4. Logto crée ou met à jour l’utilisateur, enregistre le mot de passe soumis comme nouvel identifiant local Argon2i et ajoute les facteurs MFA migrés.
+5. L’utilisateur effectue la vérification MFA si nécessaire, y compris avec un facteur migré, puis Logto termine la connexion.
+6. Lors des connexions suivantes, le mot de passe local migré est accepté ; cette Action n’est donc plus appelée pour cet utilisateur.
 
 ## Limites de sécurité \{#security-boundaries}
 
 :::warning
-Les écritures utilisateur, mot de passe et MFA issues de cette Action ont lieu avant que la MFA ne soit terminée. Si l’utilisateur abandonne ou échoue la MFA, ces écritures restent.
+Les écritures concernant l’utilisateur, le mot de passe et MFA effectuées par cette Action ont lieu avant la fin de MFA. Si l’utilisateur abandonne ou échoue la vérification MFA, ces écritures sont conservées.
 
-Un utilisateur créé par cette Action contourne également les gardes réservés à l’inscription, y compris les listes de blocage d’e-mails, les règles de domaine SSO uniquement, le mode d’inscription désactivé et les vérifications de profil obligatoires à l’inscription. La protection Sentinel et la MFA s’appliquent toujours.
+Un utilisateur créé par cette Action contourne également les contrôles réservés à l’inscription, notamment les listes de blocage d’adresses e-mail, les règles de domaine réservé au SSO, le mode d’inscription désactivé et les vérifications de profil obligatoire à l’inscription. La protection Sentinel et MFA restent applicables.
 :::
 
-Utilisez ces précautions :
+Appliquez les mesures de protection suivantes :
 
-- Retournez `passwordVerified: true` uniquement après que le système hérité a vérifié positivement le mot de passe soumis exact.
-- Gardez le point de terminaison hérité privé si possible, exigez une authentification de service, utilisez HTTPS et appliquez une limitation de débit.
-- Gardez le patch utilisateur retourné minimal. Ne copiez pas d’identifiants ou de données de profil non validés.
-- Considérez les secrets TOTP, les codes de secours et les données d’identifiant WebAuthn comme des identifiants. Ne les journalisez pas, ne les placez pas dans `customData`, et ne les incluez pas dans les erreurs.
-- Testez la création d’utilisateur inconnu, la mise à jour d’utilisateur existant, les collisions d’identifiants, les utilisateurs suspendus, la migration et les conflits MFA, les échecs en amont et les tentatives concurrentes.
+- Renvoyez `passwordVerified: true` uniquement après que le système historique a confirmé de manière certaine le mot de passe exact soumis.
+- Renvoyez `onlyIfNoPassword: true` pour les migrations ponctuelles afin qu’un ancien mot de passe ne puisse pas remplacer un mot de passe défini par l’utilisateur.
+- Gardez le point de terminaison historique privé dans la mesure du possible, exigez une authentification du service, utilisez HTTPS et appliquez une limitation du débit.
+- Limitez au strict nécessaire la mise à jour utilisateur renvoyée. Ne copiez pas d’identifiants ni de données de profil non validés.
+- Traitez les secrets TOTP, les codes de secours et les données d’identifiant d’authentification WebAuthn comme des identifiants. Ne les consignez pas dans des journaux, ne les placez pas dans `customData` et ne les incluez pas dans des erreurs.
+- Testez la création d’utilisateurs inconnus, la mise à jour d’utilisateurs existants, les collisions d’identifiants, les utilisateurs suspendus, la migration et les conflits MFA, les défaillances en amont, les tentatives simultanées et les réinitialisations de mot de passe pendant l’exécution de l’Action.
 - Surveillez `Action.PostFirstFactorVerification` dans les [journaux d’audit](/developers/audit-logs/event-types).
-- Gardez l’Action activée uniquement pendant la durée de la migration lorsque cela est possible.
+- Lorsque c’est possible, n’activez l’Action que pendant la durée de la migration.
 
-Si vous pouvez exporter les données utilisateur et les hachages de mot de passe compatibles à l’avance, envisagez plutôt la [migration d’utilisateurs en masse](/user-management/user-migration).
+Si vous pouvez exporter à l’avance les données utilisateur et les hachages de mots de passe compatibles, envisagez plutôt la [migration groupée des utilisateurs](/user-management/user-migration).
