@@ -1,0 +1,64 @@
+import GetAppSecret from '../../fragments/_get-app-secret.mdx';
+
+Create the Logto configuration and add `LogtoLayer` to your app:
+
+```rust title="src/main.rs"
+// highlight-next-line
+use std::time::Duration;
+
+use axum::{Router, routing::get};
+// highlight-next-line
+use logto_axum::{LogtoAxumConfig, LogtoConfig, LogtoLayer};
+use tower_sessions::{MemoryStore, SessionManagerLayer, cookie::SameSite};
+
+#[tokio::main]
+async fn main() {
+    // highlight-start
+    // Print the errors of the SDK in the terminal.
+    tracing_subscriber::fmt::init();
+    // highlight-end
+
+    let sessions = SessionManagerLayer::new(MemoryStore::default())
+        // Browsers don't send a `Strict` cookie when users return from Logto.
+        .with_same_site(SameSite::Lax)
+        // Allow plain HTTP for local development.
+        .with_secure(false);
+
+    // highlight-start
+    let logto = LogtoConfig::new(
+        "<your-logto-endpoint>", // E.g. http://localhost:3001
+        "<your-application-id>",
+    )
+    .with_app_secret("<your-application-secret>");
+
+    // The public URL of your app.
+    let config = LogtoAxumConfig::new(logto).with_callback_base_url("http://localhost:3000");
+
+    // Without a timeout, requests hang when Logto doesn't answer.
+    let http_client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .unwrap();
+    // highlight-end
+
+    let app = Router::new()
+        .route("/", get(home))
+        // highlight-next-line
+        .layer(LogtoLayer::new(config, http_client))
+        // Keep the session layer last, so that the session is ready when the Logto layer runs.
+        .layer(sessions);
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:3000")
+        .await
+        .unwrap();
+    axum::serve(listener, app).await.unwrap();
+}
+
+async fn home() -> &'static str {
+    "Hello, Logto!"
+}
+```
+
+<GetAppSecret />
+
+The SDK builds the redirect URI from the URL in `with_callback_base_url`, so set it to the public URL of your app in production. If you leave it out, the SDK takes the URL from the request headers. This is only safe behind a proxy that overwrites the `X-Forwarded-Proto` and `X-Forwarded-Host` headers.

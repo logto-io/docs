@@ -1,0 +1,74 @@
+import GetAppSecret from '../../fragments/_get-app-secret.mdx';
+
+Create the Logto configuration and add the `with_logto` middleware to your app:
+
+```rust title="src/main.rs"
+// highlight-next-line
+use std::time::Duration;
+
+use actix_session::{SessionMiddleware, storage::MemorySessionStore};
+// highlight-start
+use actix_web::{App, HttpServer, Responder, cookie::Key, middleware::from_fn, web};
+use logto_actix::{LogtoActixConfig, LogtoConfig, with_logto};
+// highlight-end
+
+#[actix_web::main]
+async fn main() -> std::io::Result<()> {
+    // highlight-start
+    // Print the errors of the SDK in the terminal.
+    tracing_subscriber::fmt::init();
+    // highlight-end
+
+    // Create these outside the closure, so that all workers share them.
+    let session_store = MemorySessionStore::new();
+    let session_key = Key::generate();
+
+    // highlight-start
+    let logto = LogtoConfig::new(
+        "<your-logto-endpoint>", // E.g. http://localhost:3001
+        "<your-application-id>",
+    )
+    .with_app_secret("<your-application-secret>");
+
+    // The public URL of your app.
+    let config = LogtoActixConfig::new(logto).with_callback_base_url("http://localhost:3000");
+    let config = web::Data::new(config);
+
+    // Without a timeout, requests hang when Logto doesn't answer.
+    let http_client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .unwrap();
+    let http_client = web::Data::new(http_client);
+    // highlight-end
+
+    HttpServer::new(move || {
+        let sessions = SessionMiddleware::builder(session_store.clone(), session_key.clone())
+            // Allow plain HTTP for local development.
+            .cookie_secure(false)
+            .build();
+
+        App::new()
+            // highlight-start
+            .app_data(config.clone())
+            .app_data(http_client.clone())
+            // highlight-end
+            .route("/", web::get().to(home))
+            // highlight-next-line
+            .wrap(from_fn(with_logto))
+            // Keep the session last, so that it is ready when the Logto middleware runs.
+            .wrap(sessions)
+    })
+    .bind("127.0.0.1:3000")?
+    .run()
+    .await
+}
+
+async fn home() -> impl Responder {
+    "Hello, Logto!"
+}
+```
+
+<GetAppSecret />
+
+The SDK builds the redirect URI from the URL in `with_callback_base_url`, so set it to the public URL of your app in production. If you leave it out, the SDK takes the URL from the request headers. This is only safe behind a proxy that removes the `Forwarded` header and overwrites the `X-Forwarded-Proto` and `X-Forwarded-Host` headers.
