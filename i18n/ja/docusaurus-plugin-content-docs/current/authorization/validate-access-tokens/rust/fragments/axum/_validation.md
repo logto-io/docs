@@ -1,5 +1,5 @@
-```rust title="middleware.rs"
-use crate::{AuthInfo, AuthorizationError, extract_bearer_token};
+```rust title="jwt_middleware.rs"
+use crate::lib::{AuthorizationError, extract_bearer_token};
 use crate::jwt_validator::JwtValidator;
 use axum::{
     extract::Request,
@@ -11,14 +11,12 @@ use axum::{
 use serde_json::json;
 use std::sync::Arc;
 
-// JWT ミドルウェア
 pub async fn jwt_middleware(
     Extension(validator): Extension<Arc<JwtValidator>>,
     headers: HeaderMap,
     mut request: Request,
     next: Next,
 ) -> Result<Response, AuthorizationError> {
-    // Authorization ヘッダーからトークンを取得
     let authorization = headers
         .get("authorization")
         .and_then(|h| h.to_str().ok());
@@ -26,13 +24,12 @@ pub async fn jwt_middleware(
     let token = extract_bearer_token(authorization)?;
     let auth_info = validator.validate_jwt(token)?;
 
-    // 認証情報をリクエスト拡張に格納し、汎用的に利用できるようにする
+    // 汎用的に使用できるよう、認証情報をリクエストの拡張に保存する
     request.extensions_mut().insert(auth_info);
 
     Ok(next.run(request).await)
 }
 
-// AuthorizationError をレスポンスへ変換
 impl IntoResponse for AuthorizationError {
     fn into_response(self) -> Response {
         let status = StatusCode::from_u16(self.status_code).unwrap_or(StatusCode::FORBIDDEN);

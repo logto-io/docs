@@ -12,7 +12,7 @@ export const frameworkContent = Object.freeze({
   rocket: <RocketValidation />,
 });
 
-เราใช้ [jsonwebtoken](https://github.com/Keats/jsonwebtoken) สำหรับตรวจสอบความถูกต้องของ JWT เพิ่ม dependencies ที่จำเป็นลงใน `Cargo.toml` ของคุณ:
+เราใช้ [jsonwebtoken](https://github.com/Keats/jsonwebtoken) เพื่อตรวจสอบ JWT เพิ่ม dependency ที่จำเป็นลงใน `Cargo.toml`:
 
 ```toml title="Cargo.toml"
 [dependencies]
@@ -23,17 +23,20 @@ reqwest = { version = "0.11", features = ["json"] }
 tokio = { version = "1.0", features = ["full"] }
 ```
 
-ก่อนอื่น เพิ่ม utilities ที่ใช้ร่วมกันเหล่านี้เพื่อจัดการการตรวจสอบ JWT:
+ขั้นแรก เพิ่มยูทิลิตีที่ใช้ร่วมกันเหล่านี้เพื่อจัดการการตรวจสอบ JWT:
 
 ```rust title="jwt_validator.rs"
-use crate::{AuthInfo, AuthorizationError, ISSUER, JWKS_URI};
-use jsonwebtoken::{decode, decode_header, Algorithm, DecodingKey, Validation};
+use crate::lib::{AuthInfo, AuthorizationError, ISSUER, JWKS_URI};
+use jsonwebtoken::{
+    decode, decode_header,
+    jwk::{AlgorithmParameters, EllipticCurve, JwkSet},
+    Algorithm, DecodingKey, Validation,
+};
 use serde_json::Value;
 use std::collections::HashMap;
 
-// โครงสร้างสำหรับตรวจสอบ JWT
 pub struct JwtValidator {
-    jwks: HashMap<String, DecodingKey>,
+    jwks: HashMap<String, (Algorithm, DecodingKey)>,
 }
 
 impl JwtValidator {
@@ -42,31 +45,32 @@ impl JwtValidator {
         Ok(Self { jwks })
     }
 
-    async fn fetch_jwks() -> Result<HashMap<String, DecodingKey>, AuthorizationError> {
+    async fn fetch_jwks() -> Result<HashMap<String, (Algorithm, DecodingKey)>, AuthorizationError> {
         let response = reqwest::get(JWKS_URI).await.map_err(|e| {
-            AuthorizationError::with_status(format!("ไม่สามารถดึง JWKS: {}", e), 401)
+            AuthorizationError::with_status(format!("ดึง JWKS ไม่สำเร็จ: {}", e), 401)
         })?;
 
-        let jwks: Value = response.json().await.map_err(|e| {
-            AuthorizationError::with_status(format!("ไม่สามารถแปลง JWKS: {}", e), 401)
+        let jwks: JwkSet = response.json().await.map_err(|e| {
+            AuthorizationError::with_status(format!("แยกวิเคราะห์ JWKS ไม่สำเร็จ: {}", e), 401)
         })?;
 
         let mut keys = HashMap::new();
 
-        if let Some(keys_array) = jwks["keys"].as_array() {
-            for key in keys_array {
-                if let (Some(kid), Some(kty), Some(n), Some(e)) = (
-                    key["kid"].as_str(),
-                    key["kty"].as_str(),
-                    key["n"].as_str(),
-                    key["e"].as_str(),
-                ) {
-                    if kty == "RSA" {
-                        if let Ok(decoding_key) = DecodingKey::from_rsa_components(n, e) {
-                            keys.insert(kid.to_string(), decoding_key);
-                        }
-                    }
-                }
+        for jwk in &jwks.keys {
+            // ใช้อัลกอริทึมจากคีย์เท่านั้น ห้ามใช้ค่าจากส่วนหัวของโทเค็น
+            // โดยค่าเริ่มต้น Logto จะลงนามด้วย ES384 และใช้ RS256 เมื่อผู้เช่าใช้คีย์ RSA
+            let algorithm = match &jwk.algorithm {
+                AlgorithmParameters::EllipticCurve(params) => match params.curve {
+                    EllipticCurve::P256 => Algorithm::ES256,
+                    EllipticCurve::P384 => Algorithm::ES384,
+                    _ => continue,
+                },
+                AlgorithmParameters::RSA(_) => Algorithm::RS256,
+                _ => continue,
+            };
+
+            if let (Some(kid), Ok(decoding_key)) = (&jwk.common.key_id, DecodingKey::from_jwk(jwk)) {
+                keys.insert(kid.clone(), (algorithm, decoding_key));
             }
         }
 
@@ -83,16 +87,16 @@ impl JwtValidator {
         })?;
 
         let kid = header.kid.ok_or_else(|| {
-            AuthorizationError::with_status("โทเค็นไม่มี kid claim", 401)
+            AuthorizationError::with_status("โทเค็นไม่มี claim kid", 401)
         })?;
 
-        let key = self.jwks.get(&kid).ok_or_else(|| {
-            AuthorizationError::with_status("ไม่รู้จัก key ID", 401)
+        let (algorithm, key) = self.jwks.get(&kid).ok_or_else(|| {
+            AuthorizationError::with_status("ไม่รู้จัก ID คีย์", 401)
         })?;
 
-        let mut validation = Validation::new(Algorithm::RS256);
+        let mut validation = Validation::new(*algorithm);
         validation.set_issuer(&[ISSUER]);
-        validation.validate_aud = false; // เราจะตรวจสอบ audience ด้วยตนเอง
+        validation.validate_aud = false; // เราจะตรวจสอบผู้รับ (Audience) ด้วยตนเอง
 
         let token_data = decode::<Value>(token, key, &validation).map_err(|e| {
             AuthorizationError::with_status(format!("โทเค็นไม่ถูกต้อง: {}", e), 401)
@@ -105,8 +109,8 @@ impl JwtValidator {
     }
 
     fn verify_payload(&self, claims: &Value) -> Result<(), AuthorizationError> {
-        // เพิ่มตรรกะการตรวจสอบของคุณที่นี่ตามโมเดลสิทธิ์
-        // ตัวอย่างจะอยู่ในส่วน permission models ด้านล่าง
+        // ใส่ตรรกะการตรวจสอบของคุณตามรูปแบบสิทธิ์ที่ใช้
+        // รายละเอียดจะแสดงในส่วนรูปแบบสิทธิ์ด้านล่าง
         Ok(())
     }
 
@@ -133,7 +137,7 @@ impl JwtValidator {
 }
 ```
 
-จากนั้น สร้าง middleware เพื่อตรวจสอบโทเค็นการเข้าถึง (access token):
+จากนั้น ให้ implement middleware เพื่อตรวจสอบโทเค็นการเข้าถึง (Access token):
 
 {props.framework
 ? frameworkContent[props.framework]
@@ -148,14 +152,14 @@ impl JwtValidator {
 </Tabs>
 }
 
-ตามโมเดลสิทธิ์ของคุณ ให้เพิ่มตรรกะการตรวจสอบที่เหมาะสมใน `JwtValidator`:
+ให้ implement ตรรกะการตรวจสอบที่เหมาะสมใน `JwtValidator` ตามรูปแบบสิทธิ์ของคุณ:
 
 <Tabs groupId="permission-models">
-<TabItem value="global-api-resources" label="ทรัพยากร API ระดับโกลบอล">
+<TabItem value="global-api-resources" label="ทรัพยากร API ทั่วไป">
 
 ```rust title="jwt_validator.rs"
 fn verify_payload(&self, claims: &Value) -> Result<(), AuthorizationError> {
-    // ตรวจสอบว่า audience claim ตรงกับตัวบ่งชี้ทรัพยากร API ของคุณ
+    // ตรวจสอบว่า claim ผู้รับ (Audience) ตรงกับตัวบ่งชี้ทรัพยากร API ของคุณ
     let audiences = match &claims["aud"] {
         Value::Array(arr) => arr.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>(),
         Value::String(s) => vec![s.as_str()],
@@ -163,11 +167,11 @@ fn verify_payload(&self, claims: &Value) -> Result<(), AuthorizationError> {
     };
 
     if !audiences.contains(&"https://your-api-resource-indicator") {
-        return Err(AuthorizationError::new("audience ไม่ถูกต้อง"));
+        return Err(AuthorizationError::new("ผู้รับ (Audience) ไม่ถูกต้อง"));
     }
 
-    // ตรวจสอบ scope ที่จำเป็นสำหรับทรัพยากร API ระดับโกลบอล
-    let required_scopes = vec!["api:read", "api:write"]; // แทนที่ด้วย scope ที่คุณต้องการจริง
+    // ตรวจสอบขอบเขต (Scope) ที่จำเป็นสำหรับทรัพยากร API ทั่วไป
+    let required_scopes = vec!["api:read", "api:write"]; // แทนที่ด้วยขอบเขตที่จำเป็นจริงของคุณ
     let scopes = claims["scope"]
         .as_str()
         .map(|s| s.split(' ').collect::<Vec<_>>())
@@ -175,7 +179,7 @@ fn verify_payload(&self, claims: &Value) -> Result<(), AuthorizationError> {
 
     for required_scope in &required_scopes {
         if !scopes.contains(required_scope) {
-            return Err(AuthorizationError::new("scope ไม่เพียงพอ"));
+            return Err(AuthorizationError::new("ขอบเขต (Scope) ไม่เพียงพอ"));
         }
     }
 
@@ -184,11 +188,11 @@ fn verify_payload(&self, claims: &Value) -> Result<(), AuthorizationError> {
 ```
 
 </TabItem>
-<TabItem value="organization-permissions" label="สิทธิ์ขององค์กร (ไม่ใช่ API)">
+<TabItem value="organization-permissions" label="สิทธิ์ขององค์กร (Organization) ที่ไม่ใช่ API">
 
 ```rust title="jwt_validator.rs"
 fn verify_payload(&self, claims: &Value) -> Result<(), AuthorizationError> {
-    // ตรวจสอบว่า audience claim อยู่ในรูปแบบขององค์กร
+    // ตรวจสอบว่า claim ผู้รับ (Audience) ตรงกับรูปแบบขององค์กร
     let audiences = match &claims["aud"] {
         Value::Array(arr) => arr.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>(),
         Value::String(s) => vec![s.as_str()],
@@ -197,18 +201,18 @@ fn verify_payload(&self, claims: &Value) -> Result<(), AuthorizationError> {
 
     let has_org_audience = audiences.iter().any(|aud| aud.starts_with("urn:logto:organization:"));
     if !has_org_audience {
-        return Err(AuthorizationError::new("audience สำหรับสิทธิ์องค์กรไม่ถูกต้อง"));
+        return Err(AuthorizationError::new("ผู้รับ (Audience) ไม่ถูกต้องสำหรับสิทธิ์ขององค์กร"));
     }
 
-    // ตรวจสอบว่า organization ID ตรงกับ context (คุณอาจต้องดึงจาก request context)
-    let expected_org_id = "your-organization-id"; // ดึงจาก request context
+    // ตรวจสอบว่า ID องค์กรตรงกับบริบท (คุณอาจต้องดึงค่านี้จากบริบทของคำขอ)
+    let expected_org_id = "your-organization-id"; // ดึงจากบริบทของคำขอ
     let expected_aud = format!("urn:logto:organization:{}", expected_org_id);
     if !audiences.contains(&expected_aud.as_str()) {
-        return Err(AuthorizationError::new("Organization ID ไม่ตรงกัน"));
+        return Err(AuthorizationError::new("ID องค์กร (Organization) ไม่ตรงกัน"));
     }
 
-    // ตรวจสอบ scope ที่จำเป็นสำหรับองค์กร
-    let required_scopes = vec!["invite:users", "manage:settings"]; // แทนที่ด้วย scope ที่คุณต้องการจริง
+    // ตรวจสอบขอบเขต (Scope) ขององค์กรที่จำเป็น
+    let required_scopes = vec!["invite:users", "manage:settings"]; // แทนที่ด้วยขอบเขตที่จำเป็นจริงของคุณ
     let scopes = claims["scope"]
         .as_str()
         .map(|s| s.split(' ').collect::<Vec<_>>())
@@ -216,7 +220,7 @@ fn verify_payload(&self, claims: &Value) -> Result<(), AuthorizationError> {
 
     for required_scope in &required_scopes {
         if !scopes.contains(required_scope) {
-            return Err(AuthorizationError::new("scope ขององค์กรไม่เพียงพอ"));
+            return Err(AuthorizationError::new("ขอบเขต (Scope) ขององค์กรไม่เพียงพอ"));
         }
     }
 
@@ -229,7 +233,7 @@ fn verify_payload(&self, claims: &Value) -> Result<(), AuthorizationError> {
 
 ```rust title="jwt_validator.rs"
 fn verify_payload(&self, claims: &Value) -> Result<(), AuthorizationError> {
-    // ตรวจสอบว่า audience claim ตรงกับตัวบ่งชี้ทรัพยากร API ของคุณ
+    // ตรวจสอบว่า claim ผู้รับ (Audience) ตรงกับตัวบ่งชี้ทรัพยากร API ของคุณ
     let audiences = match &claims["aud"] {
         Value::Array(arr) => arr.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>(),
         Value::String(s) => vec![s.as_str()],
@@ -237,18 +241,18 @@ fn verify_payload(&self, claims: &Value) -> Result<(), AuthorizationError> {
     };
 
     if !audiences.contains(&"https://your-api-resource-indicator") {
-        return Err(AuthorizationError::new("audience ไม่ถูกต้องสำหรับทรัพยากร API ระดับองค์กร"));
+        return Err(AuthorizationError::new("ผู้รับ (Audience) ไม่ถูกต้องสำหรับทรัพยากร API ระดับองค์กร"));
     }
 
-    // ตรวจสอบว่า organization ID ตรงกับ context (คุณอาจต้องดึงจาก request context)
-    let expected_org_id = "your-organization-id"; // ดึงจาก request context
+    // ตรวจสอบว่า ID องค์กรตรงกับบริบท (คุณอาจต้องดึงค่านี้จากบริบทของคำขอ)
+    let expected_org_id = "your-organization-id"; // ดึงจากบริบทของคำขอ
     let org_id = claims["organization_id"].as_str().unwrap_or_default();
     if expected_org_id != org_id {
-        return Err(AuthorizationError::new("Organization ID ไม่ตรงกัน"));
+        return Err(AuthorizationError::new("ID องค์กร (Organization) ไม่ตรงกัน"));
     }
 
-    // ตรวจสอบ scope ที่จำเป็นสำหรับทรัพยากร API ระดับองค์กร
-    let required_scopes = vec!["api:read", "api:write"]; // แทนที่ด้วย scope ที่คุณต้องการจริง
+    // ตรวจสอบขอบเขต (Scope) ที่จำเป็นสำหรับทรัพยากร API ระดับองค์กร
+    let required_scopes = vec!["api:read", "api:write"]; // แทนที่ด้วยขอบเขตที่จำเป็นจริงของคุณ
     let scopes = claims["scope"]
         .as_str()
         .map(|s| s.split(' ').collect::<Vec<_>>())
@@ -256,7 +260,7 @@ fn verify_payload(&self, claims: &Value) -> Result<(), AuthorizationError> {
 
     for required_scope in &required_scopes {
         if !scopes.contains(required_scope) {
-            return Err(AuthorizationError::new("scope สำหรับทรัพยากร API ระดับองค์กรไม่เพียงพอ"));
+            return Err(AuthorizationError::new("ขอบเขต (Scope) ของ API ระดับองค์กรไม่เพียงพอ"));
         }
     }
 

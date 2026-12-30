@@ -12,7 +12,7 @@ export const frameworkContent = Object.freeze({
   rocket: <RocketValidation />,
 });
 
-我們使用 [jsonwebtoken](https://github.com/Keats/jsonwebtoken) 來驗證 JWT。請在你的 `Cargo.toml` 中加入所需的相依套件：
+我們使用 [jsonwebtoken](https://github.com/Keats/jsonwebtoken) 驗證 JWT。請將所需的相依套件加入你的 `Cargo.toml`：
 
 ```toml title="Cargo.toml"
 [dependencies]
@@ -23,16 +23,20 @@ reqwest = { version = "0.11", features = ["json"] }
 tokio = { version = "1.0", features = ["full"] }
 ```
 
-首先，新增這些共用工具來處理 JWT 驗證：
+首先，加入以下共用工具來處理 JWT 驗證：
 
 ```rust title="jwt_validator.rs"
-use crate::{AuthInfo, AuthorizationError, ISSUER, JWKS_URI};
-use jsonwebtoken::{decode, decode_header, Algorithm, DecodingKey, Validation};
+use crate::lib::{AuthInfo, AuthorizationError, ISSUER, JWKS_URI};
+use jsonwebtoken::{
+    decode, decode_header,
+    jwk::{AlgorithmParameters, EllipticCurve, JwkSet},
+    Algorithm, DecodingKey, Validation,
+};
 use serde_json::Value;
 use std::collections::HashMap;
 
 pub struct JwtValidator {
-    jwks: HashMap<String, DecodingKey>,
+    jwks: HashMap<String, (Algorithm, DecodingKey)>,
 }
 
 impl JwtValidator {
@@ -41,36 +45,37 @@ impl JwtValidator {
         Ok(Self { jwks })
     }
 
-    async fn fetch_jwks() -> Result<HashMap<String, DecodingKey>, AuthorizationError> {
+    async fn fetch_jwks() -> Result<HashMap<String, (Algorithm, DecodingKey)>, AuthorizationError> {
         let response = reqwest::get(JWKS_URI).await.map_err(|e| {
-            AuthorizationError::with_status(format!("Failed to fetch JWKS: {}", e), 401)
+            AuthorizationError::with_status(format!("取得 JWKS 失敗：{}", e), 401)
         })?;
 
-        let jwks: Value = response.json().await.map_err(|e| {
-            AuthorizationError::with_status(format!("Failed to parse JWKS: {}", e), 401)
+        let jwks: JwkSet = response.json().await.map_err(|e| {
+            AuthorizationError::with_status(format!("解析 JWKS 失敗：{}", e), 401)
         })?;
 
         let mut keys = HashMap::new();
 
-        if let Some(keys_array) = jwks["keys"].as_array() {
-            for key in keys_array {
-                if let (Some(kid), Some(kty), Some(n), Some(e)) = (
-                    key["kid"].as_str(),
-                    key["kty"].as_str(),
-                    key["n"].as_str(),
-                    key["e"].as_str(),
-                ) {
-                    if kty == "RSA" {
-                        if let Ok(decoding_key) = DecodingKey::from_rsa_components(n, e) {
-                            keys.insert(kid.to_string(), decoding_key);
-                        }
-                    }
-                }
+        for jwk in &jwks.keys {
+            // 使用金鑰中的演算法，絕不使用權杖標頭中的演算法。
+            // Logto 預設使用 ES384 簽署；租用戶使用 RSA 金鑰時則使用 RS256。
+            let algorithm = match &jwk.algorithm {
+                AlgorithmParameters::EllipticCurve(params) => match params.curve {
+                    EllipticCurve::P256 => Algorithm::ES256,
+                    EllipticCurve::P384 => Algorithm::ES384,
+                    _ => continue,
+                },
+                AlgorithmParameters::RSA(_) => Algorithm::RS256,
+                _ => continue,
+            };
+
+            if let (Some(kid), Ok(decoding_key)) = (&jwk.common.key_id, DecodingKey::from_jwk(jwk)) {
+                keys.insert(kid.clone(), (algorithm, decoding_key));
             }
         }
 
         if keys.is_empty() {
-            return Err(AuthorizationError::with_status("No valid keys found in JWKS", 401));
+            return Err(AuthorizationError::with_status("在 JWKS 中找不到有效的金鑰", 401));
         }
 
         Ok(keys)
@@ -78,23 +83,23 @@ impl JwtValidator {
 
     pub fn validate_jwt(&self, token: &str) -> Result<AuthInfo, AuthorizationError> {
         let header = decode_header(token).map_err(|e| {
-            AuthorizationError::with_status(format!("Invalid token header: {}", e), 401)
+            AuthorizationError::with_status(format!("權杖標頭無效：{}", e), 401)
         })?;
 
         let kid = header.kid.ok_or_else(|| {
-            AuthorizationError::with_status("Token missing kid claim", 401)
+            AuthorizationError::with_status("權杖缺少 kid 宣告", 401)
         })?;
 
-        let key = self.jwks.get(&kid).ok_or_else(|| {
-            AuthorizationError::with_status("Unknown key ID", 401)
+        let (algorithm, key) = self.jwks.get(&kid).ok_or_else(|| {
+            AuthorizationError::with_status("未知的金鑰 ID", 401)
         })?;
 
-        let mut validation = Validation::new(Algorithm::RS256);
+        let mut validation = Validation::new(*algorithm);
         validation.set_issuer(&[ISSUER]);
-        validation.validate_aud = false; // 我們將手動驗證 audience
+        validation.validate_aud = false; // 我們會手動驗證受眾 (Audience)
 
         let token_data = decode::<Value>(token, key, &validation).map_err(|e| {
-            AuthorizationError::with_status(format!("Invalid token: {}", e), 401)
+            AuthorizationError::with_status(format!("權杖無效：{}", e), 401)
         })?;
 
         let claims = token_data.claims;
@@ -104,8 +109,8 @@ impl JwtValidator {
     }
 
     fn verify_payload(&self, claims: &Value) -> Result<(), AuthorizationError> {
-        // 根據你的權限模型在這裡實作驗證邏輯
-        // 相關內容會在下方權限模型區段展示
+        // 根據權限模型，在此實作驗證邏輯
+        // 以下的權限模型章節會說明這部分
         Ok(())
     }
 
@@ -147,14 +152,14 @@ impl JwtValidator {
 </Tabs>
 }
 
-根據你的權限模型，在 `JwtValidator` 中實作對應的驗證邏輯：
+根據你的權限模型，在 `JwtValidator` 中實作適當的驗證邏輯：
 
 <Tabs groupId="permission-models">
-<TabItem value="global-api-resources" label="全域 API 資源 (Global API resources)">
+<TabItem value="global-api-resources" label="全域 API 資源">
 
 ```rust title="jwt_validator.rs"
 fn verify_payload(&self, claims: &Value) -> Result<(), AuthorizationError> {
-    // 檢查 audience 宣告是否符合你的 API 資源標示符
+    // 檢查受眾 (Audience) 宣告是否符合你的 API 資源標示符 (Resource indicator)
     let audiences = match &claims["aud"] {
         Value::Array(arr) => arr.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>(),
         Value::String(s) => vec![s.as_str()],
@@ -162,11 +167,11 @@ fn verify_payload(&self, claims: &Value) -> Result<(), AuthorizationError> {
     };
 
     if !audiences.contains(&"https://your-api-resource-indicator") {
-        return Err(AuthorizationError::new("Invalid audience"));
+        return Err(AuthorizationError::new("受眾 (Audience) 無效"));
     }
 
     // 檢查全域 API 資源所需的權限範圍 (Scopes)
-    let required_scopes = vec!["api:read", "api:write"]; // 請替換為實際所需的權限範圍
+    let required_scopes = vec!["api:read", "api:write"]; // 替換為實際需要的權限範圍
     let scopes = claims["scope"]
         .as_str()
         .map(|s| s.split(' ').collect::<Vec<_>>())
@@ -174,7 +179,7 @@ fn verify_payload(&self, claims: &Value) -> Result<(), AuthorizationError> {
 
     for required_scope in &required_scopes {
         if !scopes.contains(required_scope) {
-            return Err(AuthorizationError::new("Insufficient scope"));
+            return Err(AuthorizationError::new("權限範圍 (Scope) 不足"));
         }
     }
 
@@ -183,11 +188,11 @@ fn verify_payload(&self, claims: &Value) -> Result<(), AuthorizationError> {
 ```
 
 </TabItem>
-<TabItem value="organization-permissions" label="組織（非 API）權限 (Organization (non-API) permissions)">
+<TabItem value="organization-permissions" label="組織 (Organization)（非 API）權限">
 
 ```rust title="jwt_validator.rs"
 fn verify_payload(&self, claims: &Value) -> Result<(), AuthorizationError> {
-    // 檢查 audience 宣告是否符合組織格式
+    // 檢查受眾 (Audience) 宣告是否符合組織格式
     let audiences = match &claims["aud"] {
         Value::Array(arr) => arr.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>(),
         Value::String(s) => vec![s.as_str()],
@@ -196,18 +201,18 @@ fn verify_payload(&self, claims: &Value) -> Result<(), AuthorizationError> {
 
     let has_org_audience = audiences.iter().any(|aud| aud.starts_with("urn:logto:organization:"));
     if !has_org_audience {
-        return Err(AuthorizationError::new("Invalid audience for organization permissions"));
+        return Err(AuthorizationError::new("組織權限的受眾 (Audience) 無效"));
     }
 
-    // 檢查組織 ID 是否與情境相符（你可能需要從請求內容中取得）
-    let expected_org_id = "your-organization-id"; // 從請求內容取得
+    // 檢查組織 ID 是否符合目前的情境（你可能需要從請求情境中擷取）
+    let expected_org_id = "your-organization-id"; // 從請求情境中擷取
     let expected_aud = format!("urn:logto:organization:{}", expected_org_id);
     if !audiences.contains(&expected_aud.as_str()) {
-        return Err(AuthorizationError::new("Organization ID mismatch"));
+        return Err(AuthorizationError::new("組織 ID 不相符"));
     }
 
-    // 檢查所需的組織權限範圍
-    let required_scopes = vec!["invite:users", "manage:settings"]; // 請替換為實際所需的權限範圍
+    // 檢查所需的組織權限範圍 (Scopes)
+    let required_scopes = vec!["invite:users", "manage:settings"]; // 替換為實際需要的權限範圍
     let scopes = claims["scope"]
         .as_str()
         .map(|s| s.split(' ').collect::<Vec<_>>())
@@ -215,7 +220,7 @@ fn verify_payload(&self, claims: &Value) -> Result<(), AuthorizationError> {
 
     for required_scope in &required_scopes {
         if !scopes.contains(required_scope) {
-            return Err(AuthorizationError::new("Insufficient organization scope"));
+            return Err(AuthorizationError::new("組織權限範圍 (Scope) 不足"));
         }
     }
 
@@ -224,11 +229,11 @@ fn verify_payload(&self, claims: &Value) -> Result<(), AuthorizationError> {
 ```
 
 </TabItem>
-<TabItem value="organization-level-api-resources" label="組織層級 API 資源 (Organization-level API resources)">
+<TabItem value="organization-level-api-resources" label="組織層級 API 資源">
 
 ```rust title="jwt_validator.rs"
 fn verify_payload(&self, claims: &Value) -> Result<(), AuthorizationError> {
-    // 檢查 audience 宣告是否符合你的 API 資源標示符
+    // 檢查受眾 (Audience) 宣告是否符合你的 API 資源標示符 (Resource indicator)
     let audiences = match &claims["aud"] {
         Value::Array(arr) => arr.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>(),
         Value::String(s) => vec![s.as_str()],
@@ -236,18 +241,18 @@ fn verify_payload(&self, claims: &Value) -> Result<(), AuthorizationError> {
     };
 
     if !audiences.contains(&"https://your-api-resource-indicator") {
-        return Err(AuthorizationError::new("Invalid audience for organization-level API resources"));
+        return Err(AuthorizationError::new("組織層級 API 資源的受眾 (Audience) 無效"));
     }
 
-    // 檢查組織 ID 是否與情境相符（你可能需要從請求內容中取得）
-    let expected_org_id = "your-organization-id"; // 從請求內容取得
+    // 檢查組織 ID 是否符合目前的情境（你可能需要從請求情境中擷取）
+    let expected_org_id = "your-organization-id"; // 從請求情境中擷取
     let org_id = claims["organization_id"].as_str().unwrap_or_default();
     if expected_org_id != org_id {
-        return Err(AuthorizationError::new("Organization ID mismatch"));
+        return Err(AuthorizationError::new("組織 ID 不相符"));
     }
 
-    // 檢查組織層級 API 資源所需的權限範圍
-    let required_scopes = vec!["api:read", "api:write"]; // 請替換為實際所需的權限範圍
+    // 檢查組織層級 API 資源所需的權限範圍 (Scopes)
+    let required_scopes = vec!["api:read", "api:write"]; // 替換為實際需要的權限範圍
     let scopes = claims["scope"]
         .as_str()
         .map(|s| s.split(' ').collect::<Vec<_>>())
@@ -255,7 +260,7 @@ fn verify_payload(&self, claims: &Value) -> Result<(), AuthorizationError> {
 
     for required_scope in &required_scopes {
         if !scopes.contains(required_scope) {
-            return Err(AuthorizationError::new("Insufficient organization-level API scopes"));
+            return Err(AuthorizationError::new("組織層級 API 權限範圍 (Scope) 不足"));
         }
     }
 

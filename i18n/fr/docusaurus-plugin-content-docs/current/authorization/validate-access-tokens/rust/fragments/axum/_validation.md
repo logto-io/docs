@@ -1,5 +1,5 @@
-```rust title="middleware.rs"
-use crate::{AuthInfo, AuthorizationError, extract_bearer_token};
+```rust title="jwt_middleware.rs"
+use crate::lib::{AuthorizationError, extract_bearer_token};
 use crate::jwt_validator::JwtValidator;
 use axum::{
     extract::Request,
@@ -11,7 +11,6 @@ use axum::{
 use serde_json::json;
 use std::sync::Arc;
 
-// Middleware JWT pour la vérification de l'autorisation (Authorization)
 pub async fn jwt_middleware(
     Extension(validator): Extension<Arc<JwtValidator>>,
     headers: HeaderMap,
@@ -25,7 +24,7 @@ pub async fn jwt_middleware(
     let token = extract_bearer_token(authorization)?;
     let auth_info = validator.validate_jwt(token)?;
 
-    // Stocker les informations d'authentification (Authentication) dans les extensions de la requête pour un usage générique
+    // Stocker les informations d’authentification dans les extensions de la requête pour un usage générique
     request.extensions_mut().insert(auth_info);
 
     Ok(next.run(request).await)
