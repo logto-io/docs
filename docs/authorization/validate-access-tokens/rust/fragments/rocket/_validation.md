@@ -1,5 +1,5 @@
 ```rust title="guards.rs"
-use crate::{AuthInfo, AuthorizationError, extract_bearer_token};
+use crate::lib::{AuthInfo, AuthorizationError, extract_bearer_token};
 use crate::jwt_validator::JwtValidator;
 use rocket::{
     http::Status,
@@ -15,14 +15,14 @@ impl<'r> FromRequest<'r> for AuthInfo {
     async fn from_request(req: &'r Request<'_>) -> request::Outcome<Self, Self::Error> {
         let validator = match req.guard::<&State<JwtValidator>>().await {
             Outcome::Success(validator) => validator,
-            Outcome::Failure((status, _)) => {
-                return Outcome::Failure((
+            Outcome::Error((status, _)) => {
+                return Outcome::Error((
                     status,
                     AuthorizationError::with_status("JWT validator not found", 500),
                 ))
             }
-            Outcome::Forward(()) => {
-                return Outcome::Forward(())
+            Outcome::Forward(status) => {
+                return Outcome::Forward(status)
             }
         };
 
@@ -34,7 +34,7 @@ impl<'r> FromRequest<'r> for AuthInfo {
             Ok(auth_info) => Outcome::Success(auth_info),
             Err(e) => {
                 let status = Status::from_code(e.status_code).unwrap_or(Status::Forbidden);
-                Outcome::Failure((status, e))
+                Outcome::Error((status, e))
             }
         }
     }

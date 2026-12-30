@@ -1,9 +1,10 @@
-```rust title="middleware.rs"
-use crate::{AuthInfo, AuthorizationError, extract_bearer_token};
+```rust title="jwt_middleware.rs"
+use crate::lib::extract_bearer_token;
 use crate::jwt_validator::JwtValidator;
 use actix_web::{
+    body::EitherBody,
     dev::{forward_ready, Service, ServiceRequest, ServiceResponse, Transform},
-    web, Error, HttpMessage, HttpResponse,
+    Error, HttpMessage, HttpResponse,
 };
 use futures::future::{ok, Ready};
 use std::sync::Arc;
@@ -24,7 +25,7 @@ where
     S::Future: 'static,
     B: 'static,
 {
-    type Response = ServiceResponse<B>;
+    type Response = ServiceResponse<EitherBody<B>>;
     type Error = Error;
     type InitError = ();
     type Transform = JwtMiddlewareService<S>;
@@ -49,41 +50,37 @@ where
     S::Future: 'static,
     B: 'static,
 {
-    type Response = ServiceResponse<B>;
+    type Response = ServiceResponse<EitherBody<B>>;
     type Error = Error;
     type Future = futures::future::LocalBoxFuture<'static, Result<Self::Response, Self::Error>>;
 
     forward_ready!(service);
 
     fn call(&self, req: ServiceRequest) -> Self::Future {
-        let validator = self.validator.clone();
+        let authorization = req
+            .headers()
+            .get("authorization")
+            .and_then(|h| h.to_str().ok());
 
-        Box::pin(async move {
-            let authorization = req
-                .headers()
-                .get("authorization")
-                .and_then(|h| h.to_str().ok());
-
-            match extract_bearer_token(authorization)
-                .and_then(|token| validator.validate_jwt(token))
-            {
-                Ok(auth_info) => {
-                    // Store auth info in request extensions for generic use
-                    req.extensions_mut().insert(auth_info);
-                    let fut = self.service.call(req);
-                    fut.await
-                }
-                Err(e) => {
-                    let response = HttpResponse::build(
-                        actix_web::http::StatusCode::from_u16(e.status_code)
-                            .unwrap_or(actix_web::http::StatusCode::FORBIDDEN),
-                    )
-                    .json(serde_json::json!({ "error": e.message }));
-
-                    Ok(req.into_response(response))
-                }
+        match extract_bearer_token(authorization)
+            .and_then(|token| self.validator.validate_jwt(token))
+        {
+            Ok(auth_info) => {
+                // Store auth info in request extensions for generic use
+                req.extensions_mut().insert(auth_info);
+                let fut = self.service.call(req);
+                Box::pin(async move { Ok(fut.await?.map_into_left_body()) })
             }
-        })
+            Err(e) => {
+                let response = HttpResponse::build(
+                    actix_web::http::StatusCode::from_u16(e.status_code)
+                        .unwrap_or(actix_web::http::StatusCode::FORBIDDEN),
+                )
+                .json(serde_json::json!({ "error": e.message }));
+
+                Box::pin(async move { Ok(req.into_response(response).map_into_right_body()) })
+            }
+        }
     }
 }
 ```
