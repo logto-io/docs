@@ -12,7 +12,7 @@ export const frameworkContent = Object.freeze({
   rocket: <RocketValidation />,
 });
 
-[jsonwebtoken](https://github.com/Keats/jsonwebtoken) を使用して JWT の検証を行います。必要な依存関係を `Cargo.toml` に追加してください：
+[jsonwebtoken](https://github.com/Keats/jsonwebtoken) を使用して JWT を検証します。必要な依存関係を `Cargo.toml` に追加します：
 
 ```toml title="Cargo.toml"
 [dependencies]
@@ -23,16 +23,20 @@ reqwest = { version = "0.11", features = ["json"] }
 tokio = { version = "1.0", features = ["full"] }
 ```
 
-まず、JWT 検証を処理するための共通ユーティリティを追加します：
+まず、JWT の検証を処理する共有ユーティリティを追加します：
 
 ```rust title="jwt_validator.rs"
-use crate::{AuthInfo, AuthorizationError, ISSUER, JWKS_URI};
-use jsonwebtoken::{decode, decode_header, Algorithm, DecodingKey, Validation};
+use crate::lib::{AuthInfo, AuthorizationError, ISSUER, JWKS_URI};
+use jsonwebtoken::{
+    decode, decode_header,
+    jwk::{AlgorithmParameters, EllipticCurve, JwkSet},
+    Algorithm, DecodingKey, Validation,
+};
 use serde_json::Value;
 use std::collections::HashMap;
 
 pub struct JwtValidator {
-    jwks: HashMap<String, DecodingKey>,
+    jwks: HashMap<String, (Algorithm, DecodingKey)>,
 }
 
 impl JwtValidator {
@@ -41,36 +45,37 @@ impl JwtValidator {
         Ok(Self { jwks })
     }
 
-    async fn fetch_jwks() -> Result<HashMap<String, DecodingKey>, AuthorizationError> {
+    async fn fetch_jwks() -> Result<HashMap<String, (Algorithm, DecodingKey)>, AuthorizationError> {
         let response = reqwest::get(JWKS_URI).await.map_err(|e| {
-            AuthorizationError::with_status(format!("Failed to fetch JWKS: {}", e), 401)
+            AuthorizationError::with_status(format!("JWKS の取得に失敗しました：{}", e), 401)
         })?;
 
-        let jwks: Value = response.json().await.map_err(|e| {
-            AuthorizationError::with_status(format!("Failed to parse JWKS: {}", e), 401)
+        let jwks: JwkSet = response.json().await.map_err(|e| {
+            AuthorizationError::with_status(format!("JWKS の解析に失敗しました：{}", e), 401)
         })?;
 
         let mut keys = HashMap::new();
 
-        if let Some(keys_array) = jwks["keys"].as_array() {
-            for key in keys_array {
-                if let (Some(kid), Some(kty), Some(n), Some(e)) = (
-                    key["kid"].as_str(),
-                    key["kty"].as_str(),
-                    key["n"].as_str(),
-                    key["e"].as_str(),
-                ) {
-                    if kty == "RSA" {
-                        if let Ok(decoding_key) = DecodingKey::from_rsa_components(n, e) {
-                            keys.insert(kid.to_string(), decoding_key);
-                        }
-                    }
-                }
+        for jwk in &jwks.keys {
+            // アルゴリズムはキーから取得し、トークンヘッダーからは取得しません。
+            // Logto はデフォルトで ES384 を使用し、テナントで RSA キーを使用している場合は RS256 で署名します。
+            let algorithm = match &jwk.algorithm {
+                AlgorithmParameters::EllipticCurve(params) => match params.curve {
+                    EllipticCurve::P256 => Algorithm::ES256,
+                    EllipticCurve::P384 => Algorithm::ES384,
+                    _ => continue,
+                },
+                AlgorithmParameters::RSA(_) => Algorithm::RS256,
+                _ => continue,
+            };
+
+            if let (Some(kid), Ok(decoding_key)) = (&jwk.common.key_id, DecodingKey::from_jwk(jwk)) {
+                keys.insert(kid.clone(), (algorithm, decoding_key));
             }
         }
 
         if keys.is_empty() {
-            return Err(AuthorizationError::with_status("No valid keys found in JWKS", 401));
+            return Err(AuthorizationError::with_status("JWKS に有効なキーが見つかりません", 401));
         }
 
         Ok(keys)
@@ -78,23 +83,23 @@ impl JwtValidator {
 
     pub fn validate_jwt(&self, token: &str) -> Result<AuthInfo, AuthorizationError> {
         let header = decode_header(token).map_err(|e| {
-            AuthorizationError::with_status(format!("Invalid token header: {}", e), 401)
+            AuthorizationError::with_status(format!("トークンヘッダーが無効です：{}", e), 401)
         })?;
 
         let kid = header.kid.ok_or_else(|| {
-            AuthorizationError::with_status("Token missing kid claim", 401)
+            AuthorizationError::with_status("トークンに kid クレームがありません", 401)
         })?;
 
-        let key = self.jwks.get(&kid).ok_or_else(|| {
-            AuthorizationError::with_status("Unknown key ID", 401)
+        let (algorithm, key) = self.jwks.get(&kid).ok_or_else(|| {
+            AuthorizationError::with_status("不明なキー ID です", 401)
         })?;
 
-        let mut validation = Validation::new(Algorithm::RS256);
+        let mut validation = Validation::new(*algorithm);
         validation.set_issuer(&[ISSUER]);
-        validation.validate_aud = false; // オーディエンスは手動で検証します
+        validation.validate_aud = false; // オーディエンス (Audience) は手動で検証します
 
         let token_data = decode::<Value>(token, key, &validation).map_err(|e| {
-            AuthorizationError::with_status(format!("Invalid token: {}", e), 401)
+            AuthorizationError::with_status(format!("トークンが無効です：{}", e), 401)
         })?;
 
         let claims = token_data.claims;
@@ -104,8 +109,8 @@ impl JwtValidator {
     }
 
     fn verify_payload(&self, claims: &Value) -> Result<(), AuthorizationError> {
-        // 権限モデルに基づいた検証ロジックをここに実装します
-        // 下記の権限モデルセクションで説明します
+        // 権限モデルに応じた検証ロジックをここに実装します
+        // 以下の権限モデルのセクションで説明します
         Ok(())
     }
 
@@ -132,7 +137,7 @@ impl JwtValidator {
 }
 ```
 
-次に、アクセストークンを検証するミドルウェアを実装します：
+次に、アクセス トークンを検証するミドルウェアを実装します：
 
 {props.framework
 ? frameworkContent[props.framework]
@@ -147,14 +152,14 @@ impl JwtValidator {
 </Tabs>
 }
 
-権限モデルに応じて、`JwtValidator` 内で適切な検証ロジックを実装してください：
+権限モデルに応じて、`JwtValidator` に適切な検証ロジックを実装します：
 
 <Tabs groupId="permission-models">
 <TabItem value="global-api-resources" label="グローバル API リソース">
 
 ```rust title="jwt_validator.rs"
 fn verify_payload(&self, claims: &Value) -> Result<(), AuthorizationError> {
-    // オーディエンスクレームが API リソースインジケーターと一致するか確認
+    // オーディエンス (Audience) クレームが API リソースインジケーターと一致することを確認します
     let audiences = match &claims["aud"] {
         Value::Array(arr) => arr.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>(),
         Value::String(s) => vec![s.as_str()],
@@ -162,10 +167,10 @@ fn verify_payload(&self, claims: &Value) -> Result<(), AuthorizationError> {
     };
 
     if !audiences.contains(&"https://your-api-resource-indicator") {
-        return Err(AuthorizationError::new("Invalid audience"));
+        return Err(AuthorizationError::new("オーディエンス (Audience) が無効です"));
     }
 
-    // グローバル API リソースに必要なスコープを確認
+    // グローバル API リソースに必要なスコープを確認します
     let required_scopes = vec!["api:read", "api:write"]; // 実際に必要なスコープに置き換えてください
     let scopes = claims["scope"]
         .as_str()
@@ -174,7 +179,7 @@ fn verify_payload(&self, claims: &Value) -> Result<(), AuthorizationError> {
 
     for required_scope in &required_scopes {
         if !scopes.contains(required_scope) {
-            return Err(AuthorizationError::new("Insufficient scope"));
+            return Err(AuthorizationError::new("スコープ (Scope) が不足しています"));
         }
     }
 
@@ -183,11 +188,11 @@ fn verify_payload(&self, claims: &Value) -> Result<(), AuthorizationError> {
 ```
 
 </TabItem>
-<TabItem value="organization-permissions" label="組織（非 API）権限">
+<TabItem value="organization-permissions" label="組織 (Organization) の (API 以外の) 権限">
 
 ```rust title="jwt_validator.rs"
 fn verify_payload(&self, claims: &Value) -> Result<(), AuthorizationError> {
-    // オーディエンスクレームが組織形式と一致するか確認
+    // オーディエンス (Audience) クレームが組織の形式と一致することを確認します
     let audiences = match &claims["aud"] {
         Value::Array(arr) => arr.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>(),
         Value::String(s) => vec![s.as_str()],
@@ -196,17 +201,17 @@ fn verify_payload(&self, claims: &Value) -> Result<(), AuthorizationError> {
 
     let has_org_audience = audiences.iter().any(|aud| aud.starts_with("urn:logto:organization:"));
     if !has_org_audience {
-        return Err(AuthorizationError::new("Invalid audience for organization permissions"));
+        return Err(AuthorizationError::new("組織の権限に対するオーディエンス (Audience) が無効です"));
     }
 
-    // 組織 ID がコンテキストと一致するか確認（リクエストコンテキストから抽出が必要な場合あり）
-    let expected_org_id = "your-organization-id"; // リクエストコンテキストから抽出
+    // 組織 ID がコンテキストと一致することを確認します（リクエストコンテキストから取得する必要がある場合があります）
+    let expected_org_id = "your-organization-id"; // リクエストコンテキストから取得します
     let expected_aud = format!("urn:logto:organization:{}", expected_org_id);
     if !audiences.contains(&expected_aud.as_str()) {
-        return Err(AuthorizationError::new("Organization ID mismatch"));
+        return Err(AuthorizationError::new("組織 ID が一致しません"));
     }
 
-    // 必要な組織スコープを確認
+    // 必要な組織スコープを確認します
     let required_scopes = vec!["invite:users", "manage:settings"]; // 実際に必要なスコープに置き換えてください
     let scopes = claims["scope"]
         .as_str()
@@ -215,7 +220,7 @@ fn verify_payload(&self, claims: &Value) -> Result<(), AuthorizationError> {
 
     for required_scope in &required_scopes {
         if !scopes.contains(required_scope) {
-            return Err(AuthorizationError::new("Insufficient organization scope"));
+            return Err(AuthorizationError::new("組織のスコープ (Scope) が不足しています"));
         }
     }
 
@@ -228,7 +233,7 @@ fn verify_payload(&self, claims: &Value) -> Result<(), AuthorizationError> {
 
 ```rust title="jwt_validator.rs"
 fn verify_payload(&self, claims: &Value) -> Result<(), AuthorizationError> {
-    // オーディエンスクレームが API リソースインジケーターと一致するか確認
+    // オーディエンス (Audience) クレームが API リソースインジケーターと一致することを確認します
     let audiences = match &claims["aud"] {
         Value::Array(arr) => arr.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>(),
         Value::String(s) => vec![s.as_str()],
@@ -236,17 +241,17 @@ fn verify_payload(&self, claims: &Value) -> Result<(), AuthorizationError> {
     };
 
     if !audiences.contains(&"https://your-api-resource-indicator") {
-        return Err(AuthorizationError::new("Invalid audience for organization-level API resources"));
+        return Err(AuthorizationError::new("組織レベルの API リソースに対するオーディエンス (Audience) が無効です"));
     }
 
-    // 組織 ID がコンテキストと一致するか確認（リクエストコンテキストから抽出が必要な場合あり）
-    let expected_org_id = "your-organization-id"; // リクエストコンテキストから抽出
+    // 組織 ID がコンテキストと一致することを確認します（リクエストコンテキストから取得する必要がある場合があります）
+    let expected_org_id = "your-organization-id"; // リクエストコンテキストから取得します
     let org_id = claims["organization_id"].as_str().unwrap_or_default();
     if expected_org_id != org_id {
-        return Err(AuthorizationError::new("Organization ID mismatch"));
+        return Err(AuthorizationError::new("組織 ID が一致しません"));
     }
 
-    // 組織レベルの API リソースに必要なスコープを確認
+    // 組織レベルの API リソースに必要なスコープを確認します
     let required_scopes = vec!["api:read", "api:write"]; // 実際に必要なスコープに置き換えてください
     let scopes = claims["scope"]
         .as_str()
@@ -255,7 +260,7 @@ fn verify_payload(&self, claims: &Value) -> Result<(), AuthorizationError> {
 
     for required_scope in &required_scopes {
         if !scopes.contains(required_scope) {
-            return Err(AuthorizationError::new("Insufficient organization-level API scopes"));
+            return Err(AuthorizationError::new("組織レベルの API スコープ (Scope) が不足しています"));
         }
     }
 

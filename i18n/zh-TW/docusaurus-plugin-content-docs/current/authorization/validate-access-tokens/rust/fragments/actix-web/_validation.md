@@ -1,20 +1,19 @@
-```rust title="middleware.rs"
-use crate::{AuthInfo, AuthorizationError, extract_bearer_token};
+```rust title="jwt_middleware.rs"
+use crate::lib::extract_bearer_token;
 use crate::jwt_validator::JwtValidator;
 use actix_web::{
+    body::EitherBody,
     dev::{forward_ready, Service, ServiceRequest, ServiceResponse, Transform},
-    web, Error, HttpMessage, HttpResponse,
+    Error, HttpMessage, HttpResponse,
 };
 use futures::future::{ok, Ready};
 use std::sync::Arc;
 
-// JWT 中介軟體 (JwtMiddleware)
 pub struct JwtMiddleware {
     validator: Arc<JwtValidator>,
 }
 
 impl JwtMiddleware {
-    // 建立新的 JwtMiddleware 實例
     pub fn new(validator: Arc<JwtValidator>) -> Self {
         Self { validator }
     }
@@ -26,7 +25,7 @@ where
     S::Future: 'static,
     B: 'static,
 {
-    type Response = ServiceResponse<B>;
+    type Response = ServiceResponse<EitherBody<B>>;
     type Error = Error;
     type InitError = ();
     type Transform = JwtMiddlewareService<S>;
@@ -40,7 +39,6 @@ where
     }
 }
 
-// JwtMiddlewareService 結構體
 pub struct JwtMiddlewareService<S> {
     service: S,
     validator: Arc<JwtValidator>,
@@ -52,43 +50,37 @@ where
     S::Future: 'static,
     B: 'static,
 {
-    type Response = ServiceResponse<B>;
+    type Response = ServiceResponse<EitherBody<B>>;
     type Error = Error;
     type Future = futures::future::LocalBoxFuture<'static, Result<Self::Response, Self::Error>>;
 
     forward_ready!(service);
 
     fn call(&self, req: ServiceRequest) -> Self::Future {
-        let validator = self.validator.clone();
+        let authorization = req
+            .headers()
+            .get("authorization")
+            .and_then(|h| h.to_str().ok());
 
-        Box::pin(async move {
-            // 從 header 取得 authorization 欄位
-            let authorization = req
-                .headers()
-                .get("authorization")
-                .and_then(|h| h.to_str().ok());
-
-            match extract_bearer_token(authorization)
-                .and_then(|token| validator.validate_jwt(token))
-            {
-                Ok(auth_info) => {
-                    // 將驗證資訊存入 request extensions，方便後續使用
-                    req.extensions_mut().insert(auth_info);
-                    let fut = self.service.call(req);
-                    fut.await
-                }
-                Err(e) => {
-                    // 權杖驗證失敗，回傳錯誤訊息
-                    let response = HttpResponse::build(
-                        actix_web::http::StatusCode::from_u16(e.status_code)
-                            .unwrap_or(actix_web::http::StatusCode::FORBIDDEN),
-                    )
-                    .json(serde_json::json!({ "error": e.message }));
-
-                    Ok(req.into_response(response))
-                }
+        match extract_bearer_token(authorization)
+            .and_then(|token| self.validator.validate_jwt(token))
+        {
+            Ok(auth_info) => {
+                // 將驗證資訊儲存在請求擴充資料中，以供通用用途
+                req.extensions_mut().insert(auth_info);
+                let fut = self.service.call(req);
+                Box::pin(async move { Ok(fut.await?.map_into_left_body()) })
             }
-        })
+            Err(e) => {
+                let response = HttpResponse::build(
+                    actix_web::http::StatusCode::from_u16(e.status_code)
+                        .unwrap_or(actix_web::http::StatusCode::FORBIDDEN),
+                )
+                .json(serde_json::json!({ "error": e.message }));
+
+                Box::pin(async move { Ok(req.into_response(response).map_into_right_body()) })
+            }
+        }
     }
 }
 ```

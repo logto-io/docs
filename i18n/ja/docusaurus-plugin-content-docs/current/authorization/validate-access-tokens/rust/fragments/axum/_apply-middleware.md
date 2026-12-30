@@ -13,14 +13,14 @@ use tower_http::cors::CorsLayer;
 
 mod lib;
 mod jwt_validator;
-mod middleware as jwt_middleware;
+mod jwt_middleware;
 
 use lib::AuthInfo;
 use jwt_validator::JwtValidator;
 
 #[tokio::main]
 async fn main() {
-    let validator = Arc::new(JwtValidator::new().await.expect("JWT バリデーターの初期化に失敗しました"));
+    let validator = Arc::new(JwtValidator::new().await.expect("Failed to initialize JWT validator"));
 
     let app = Router::new()
         .route("/api/protected", get(protected_handler))
@@ -33,7 +33,7 @@ async fn main() {
 }
 
 async fn protected_handler(Extension(auth): Extension<AuthInfo>) -> Json<Value> {
-    // Extension から直接認証情報 (auth information) にアクセス
+    // Extension から認証情報に直接アクセス
     Json(json!({ "auth": auth }))
 }
 ```

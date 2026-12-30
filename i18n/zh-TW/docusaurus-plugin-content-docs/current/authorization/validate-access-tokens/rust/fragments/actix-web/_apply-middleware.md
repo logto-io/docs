@@ -1,11 +1,11 @@
 ```rust title="main.rs"
-use actix_web::{middleware::Logger, web, App, HttpRequest, HttpServer, Result};
+use actix_web::{middleware::Logger, web, App, HttpMessage, HttpRequest, HttpServer, Result};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
 mod lib;
 mod jwt_validator;
-mod middleware as jwt_middleware;
+mod jwt_middleware;
 
 use lib::AuthInfo;
 use jwt_validator::JwtValidator;
@@ -13,7 +13,7 @@ use jwt_middleware::JwtMiddleware;
 
 #[actix_web::main]
 async fn main() -> std::io::Result<()> {
-    let validator = Arc::new(JwtValidator::new().await.expect("初始化 JWT validator 失敗"));
+    let validator = Arc::new(JwtValidator::new().await.expect("Failed to initialize JWT validator"));
 
     HttpServer::new(move || {
         App::new()
@@ -31,8 +31,9 @@ async fn main() -> std::io::Result<()> {
 }
 
 async fn protected_handler(req: HttpRequest) -> Result<web::Json<Value>> {
-    // 從 request extensions 取得驗證 (Authentication) 資訊
-    let auth = req.extensions().get::<AuthInfo>().unwrap();
+    // 從請求擴充資料中存取驗證資訊
+    let extensions = req.extensions();
+    let auth = extensions.get::<AuthInfo>().unwrap();
     Ok(web::Json(json!({ "auth": auth })))
 }
 ```
