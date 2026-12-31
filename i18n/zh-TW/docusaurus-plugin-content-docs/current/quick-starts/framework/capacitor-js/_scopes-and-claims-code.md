@@ -1,8 +1,8 @@
 ```ts
-import { type LogtoConfig, UserScope } from '@logto/capacitor';
+import { UserScope } from '@logto/capacitor';
 
-const config: LogtoConfig = {
-  // ...other options
-  scopes: [UserScope.Email, UserScope.Phone], // 添加你需要的權限範圍 (scopes)
+const config = {
+  // ...其他選項
+  scopes: [UserScope.Email, UserScope.Phone], // 加入你需要的權限範圍 (scopes)
 };
 ```
