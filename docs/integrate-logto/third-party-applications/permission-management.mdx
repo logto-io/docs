@@ -32,9 +32,9 @@ By clicking the **Authorize** button, users agree to grant the specified permiss
 
 ### Grant permissions of organization data \{#grant-permissions-of-organization-data}
 
-Assign organization-level permissions, including [organization permissions](#organization-permissions-organization-scopes) and [API resources permissions](#api-resource-permissions-api-resource-scopes). Logto allows API resources to be assigned to specific organization roles.
+Assign organization-level permissions, including [organization permissions](#organization-permissions-organization-scopes) and [API resource permissions](#api-resource-permissions-api-resource-scopes). Logto lets you assign API resources to specific organization roles.
 
-On the consent screen, organization data is displayed separately from user data. During the authorization flow, user must select a specific organization to grant access. Users can switch between organizations before confirming. The third-party application will only receive access to the selected organization's data and associated permissions.
+On the consent screen, organization data appears separately from personal data. During each authorization step, the user approves one organization at a time. For registered third-party applications, Logto saves approved permissions separately for each organization and shares those approvals across the user's devices.
 
 <center>
   <img
@@ -42,6 +42,76 @@ On the consent screen, organization data is displayed separately from user data.
     alt="grant permissions of organization data"
   />
 </center>
+
+## Incremental consent for registered third-party apps \{#incremental-consent-for-registered-third-party-apps}
+
+Registered third-party applications use per-organization incremental consent. Instead of approving one shared set of permissions across all organizations, users approve permissions per organization (and separately for personal API access), and approvals add up across sign-ins.
+
+First-party applications and [dynamic apps (CIMD)](/integrate-logto/third-party-applications/dynamic-apps) are unaffected by these rules.
+
+### How approvals and roles work together \{#how-approvals-and-roles-work-together}
+
+User consent and role-based access control (RBAC) work as separate checks:
+
+- **Consent sets the permission ceiling**: On the consent screen, Logto shows the requested permissions that are enabled on the application, even if the user does not currently hold a role for every permission.
+- **Roles are enforced at token issuance**: When Logto issues or refreshes a token, it includes only permissions that satisfy all four checks: enabled on the application, approved by the user for that specific context (that organization or personal access), granted in the current session, and allowed by the user's current roles.
+- **Later role changes take effect automatically**: Because consent is decoupled from current roles, if a user approves a permission now and receives the matching role later, subsequent token refreshes include that permission without asking the user to consent again.
+- **Strict isolation between contexts**: Permissions approved for one organization cannot be used to obtain tokens for another organization or for personal (non-organization) API access. Likewise, personal API approvals do not grant access to any organization.
+- **Approvals accumulate and sync across devices**: Saved personal API and organization approvals persist across sessions and devices (OIDC user profile scopes remain per session grant). When an application later requests a permission the user has not approved yet (including a newly enabled permission), the consent screen marks previously approved permissions as **Consented** and asks only for the missing ones. On a new device or session, the user still confirms the authorization for that session, with existing approvals shown alongside any newly requested permissions.
+
+### Choose between Picker Mode and Bound Mode \{#choose-between-picker-mode-and-bound-mode}
+
+The `urn:logto:scope:organizations` scope and the `organization_id` authorization parameter answer different questions:
+
+- **`urn:logto:scope:organizations`** turns organization access on. It does not mean "all organizations." Without it, the application cannot obtain any organization token, even if `organization_id` is passed. For third-party applications, user consent determines which organizations the application can access.
+- **`organization_id`** identifies which single organization the authorization targets.
+
+Combine them according to the experience your application needs:
+
+| Authorization request                                     | Meaning                                                            | Consent screen behavior                                                                                                                                      |
+| --------------------------------------------------------- | ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `urn:logto:scope:organizations` without `organization_id` | The app needs organization access; the user picks the organization | **Picker Mode**: Lists every organization the user belongs to in name order. The user selects one organization per authorization step.                       |
+| `urn:logto:scope:organizations` with `organization_id`    | The app needs access to one specific organization                  | **Bound Mode**: Pins the consent screen read-only to that organization. The user cannot switch organizations.                                                |
+| `organization_id` without `urn:logto:scope:organizations` | Organization-level sign-in branding only                           | **No organization section**: `organization_id` applies only the organization's sign-in branding and is ignored by consent, so non-members can still sign in. |
+
+Keep these details in mind when choosing a mode:
+
+- **Picker Mode**: When the user belongs to more than six organizations, the picker adds a search box (by name or ID). Each organization displays its status: **Consented**, **New permissions requested**, or **Consent required**. Logto preselects the first **Consented** organization; if every organization needs approval, nothing is preselected and **Authorize** stays disabled until the user selects one. If the user belongs to no organizations, the picker is hidden and personal consent can still proceed.
+- **Bound Mode**: The user must be a member of the requested `organization_id`. In an interactive flow, non-members see an **Organization access denied** screen (backed by `403` with error code `organization.require_membership`) where they can click **Return to app** (sending `error=access_denied` back to your callback) or **Use another account**. Under `prompt=none`, both non-members and members who have not yet approved the organization receive `error=consent_required`.
+
+### Request additional access and recover from consent errors \{#request-additional-access-and-recover-from-consent-errors}
+
+Refreshing a token never opens the consent screen. When your application needs access to a new organization or newly requested permissions, start an interactive authorization request (`GET /oidc/auth`).
+
+| Error or symptom                                                                                                         | Cause                                                                                                                                                       | How to recover                                                                                                                                                                                           |
+| ------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /oidc/token` returns `403` with `error: "access_denied"` (`organization access is not granted to the application`) | The user has not approved this application's access to the requested `organization_id` (or access was revoked).                                             | Redirect the user to `GET /oidc/auth` with `scope` containing `urn:logto:scope:organizations` (plus `offline_access` and needed scopes), `prompt=consent`, the target `resource`, and `organization_id`. |
+| `POST /oidc/token` returns `403` with `error: "insufficient_scope"`                                                      | The refresh token does not include `urn:logto:scope:organizations` (or that scope is no longer enabled on the app).                                         | Ensure `urn:logto:scope:organizations` is enabled on the app, then start an interactive `GET /oidc/auth` request that includes `urn:logto:scope:organizations`, `offline_access`, and `prompt=consent`.  |
+| `GET /oidc/auth` with `prompt=none` returns `error=consent_required`                                                     | The bound organization is not approved yet, requested organization or personal scopes need approval, or the user is not a member of the bound organization. | Start an interactive `GET /oidc/auth` request (omit `prompt=none`, or pass `prompt=consent` if you also need a refresh token).                                                                           |
+| Refreshed token omits a newly requested permission                                                                       | The user has not approved that permission for this organization (or lacks the matching role in that organization).                                          | Check whether the user holds the required role. If approval is missing, redirect to `GET /oidc/auth` with the required `scope`, `resource`, and `organization_id`.                                       |
+
+For example, to ask an existing user to connect a specific organization (`org_eng`) or approve an additional permission (`write:projects`) for an API resource:
+
+```text
+GET https://[tenant-id].logto.app/oidc/auth
+  ?client_id=<your-client-id>
+  &redirect_uri=<your-redirect-uri>
+  &response_type=code
+  &scope=openid%20offline_access%20urn:logto:scope:organizations%20read:projects%20write:projects
+  &resource=https://api.example.com/projects
+  &organization_id=org_eng
+  &prompt=consent
+```
+
+- Pass `organization_id` to use Bound Mode for a known organization. To let an existing user pick another organization in Picker Mode, omit `organization_id` and pass `prompt=consent`; otherwise Logto skips the consent screen if the current session grant already covers the requested scopes.
+- Include `offline_access` with `prompt=consent` when you also need a refresh token carrying the newly approved scopes for subsequent background token requests.
+- Once the user approves, exchange the returned authorization code at `/oidc/token`, then request an organization token with `grant_type=refresh_token` and `organization_id=org_eng`, or also pass `resource=https://api.example.com/projects` to obtain an organization API token for that API.
+
+### Review and revoke approvals \{#review-and-revoke-approvals}
+
+Users can review their authorized third-party apps and revoke access to a single organization or to the whole app in the prebuilt [Account Center](/end-user-flows/account-settings/by-account-center-ui) (`/account/sessions`) or through the [Account API](/end-user-flows/account-settings/by-account-api#manage-user-authorized-apps-grants). Admins can perform the same actions in the [Logto Console](/user-management/manage-users#manage-user-authorized-third-party-apps) or through the [Management API](/end-user-flows/account-settings/by-management-api#manage-user-authorized-apps-grants).
+
+See [Manage user authorized apps (grants)](/sessions/grants-management) for full revocation semantics and API endpoints.
 
 ## Permissions types \{#permissions-types}
 
@@ -55,7 +125,7 @@ Those permissions are OIDC standard and Logto's essential user profile scopes us
 - `custom_data`: Logto user profile scope, used for accessing [user custom data](/user-management/user-data/#custom-data).
 - `identity`: Logto user profile scope, used for accessing user linked [social identities](/user-management/user-data/#social-identities) information.
 - `role`: Logto user profile scope, used for accessing user [role](/authorization/role-based-access-control) information.
-- `urn:logto:scope:organizations`: Logto user organization scope, used for accessing user organizations information. If enabled and requested by a third-party application, an organization selector will be displayed on the consent screen. This allows users to review and choose the organization they wish to grant access to. See [organizations](/organizations) for more details.
+- `urn:logto:scope:organizations`: Logto user organization scope, used to enable organization access and return user organization membership information. For registered third-party applications, requesting this scope without `organization_id` displays an organization picker on the consent screen (Picker Mode), and requesting it together with `organization_id` pins the consent screen to that organization (Bound Mode). See [Choose between Picker Mode and Bound Mode](#choose-between-picker-mode-and-bound-mode) and [Organizations](/organizations) for more details.
 - `urn:logto:scope:organization_roles`: Logto user organization scope, used for accessing user organization roles information.
 
 :::warning
