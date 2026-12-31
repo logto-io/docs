@@ -1,5 +1,7 @@
 ```tsx title="AccessToken.tsx"
 import { useLogto } from '@logto/rn';
+import { useEffect, useState } from 'react';
+import { Text } from 'react-native';
 
 const AccessToken = () => {
   const { isAuthenticated, getAccessToken } = useLogto();
@@ -16,6 +18,6 @@ const AccessToken = () => {
     })();
   }, [isAuthenticated, getAccessToken]);
 
-  return <p>{{ accessToken }}</p>;
+  return <Text>{accessToken}</Text>;
 };
 ```
