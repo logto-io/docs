@@ -24,6 +24,7 @@ import {
   mainSiteUrl,
   tutorialsSiteUrl,
 } from './docusaurus-common.config';
+import ogManifestGenerator from './plugins/og-manifest-generator';
 import { howToBasePath } from './src/theme/BlogPostItem/utils';
 
 const getLogtoDocsUrl = () =>
@@ -79,6 +80,7 @@ const config: Config = {
     addAliasPlugin,
     injectHeadTagsPlugin,
     'docusaurus-plugin-sass',
+    ogManifestGenerator,
     disableExpensiveBundlerOptimizationPlugin,
     cond(
       tutorialLocales.includes(currentLocale) && [

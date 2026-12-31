@@ -23,7 +23,7 @@ import {
   localeConfigs,
   mainSiteUrl,
 } from './docusaurus-common.config';
-import ogImageGenerator from './plugins/og-image-generator';
+import ogManifestGenerator from './plugins/og-manifest-generator';
 
 const getLogtoDocsUrl = () =>
   isCfPagesPreview
@@ -63,7 +63,7 @@ const config: Config = {
     addAliasPlugin,
     injectHeadTagsPlugin,
     'docusaurus-plugin-sass',
-    ogImageGenerator,
+    ogManifestGenerator,
     disableExpensiveBundlerOptimizationPlugin,
     [
       '@docusaurus/plugin-content-blog',
