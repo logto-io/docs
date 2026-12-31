@@ -1,8 +1,8 @@
 ```ts
-import { type LogtoConfig, UserScope } from '@logto/capacitor';
+import { UserScope } from '@logto/capacitor';
 
-const config: LogtoConfig = {
-  // ...other options
+const config = {
+  // ...otras opciones
   scopes: [UserScope.Email, UserScope.Phone], // Añade los alcances que necesites
 };
 ```
