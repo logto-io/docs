@@ -3,6 +3,6 @@ import { UserScope, handleLogto } from '@logto/sveltekit';
 
 export const handle = handleLogto({
   // ...other options
-  scopes: [UserScope.email, UserScope.phone], // Add more scopes if needed
+  scopes: [UserScope.Email, UserScope.Phone], // Add more scopes if needed
 });
 ```
